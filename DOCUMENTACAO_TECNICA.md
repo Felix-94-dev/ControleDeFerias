@@ -1,0 +1,382 @@
+# Controle de Férias — Documentação Técnica
+
+Aplicação web para solicitação, aprovação e controle de férias, integrada ao banco de dados do sistema de RH. Este documento descreve a arquitetura, a configuração, as regras de negócio, as permissões e a estrutura de dados.
+
+- [1. Arquitetura e stack](#1-arquitetura-e-stack)
+- [2. Setup e execução](#2-setup-e-execução)
+- [3. Autenticação e perfis](#3-autenticação-e-perfis)
+- [4. Regras de negócio](#4-regras-de-negócio)
+- [5. Módulos da interface (`app.js`)](#5-módulos-da-interface-appjs)
+- [6. Camada de dados: APIs, funções e Edge Function](#6-camada-de-dados-apis-funções-e-edge-function)
+- [7. Estrutura de dados](#7-estrutura-de-dados)
+- [8. Segurança](#8-segurança)
+- [9. Limitações conhecidas](#9-limitações-conhecidas)
+
+---
+
+## 1. Arquitetura e stack
+
+### Stack
+
+| Camada | Tecnologia |
+|---|---|
+| Interface | HTML, CSS e JavaScript puros (sem framework, sem etapa de build) |
+| Ícones | [Lucide](https://lucide.dev) 0.460.0 (CDN `unpkg.com`) |
+| Cliente do banco | `@supabase/supabase-js` 2.45.0 (CDN `cdn.jsdelivr.net`) |
+| Banco de dados | PostgreSQL (Supabase), com Row Level Security (RLS) |
+| Login | Supabase Auth (e-mail e senha) |
+| Administração de usuários | Supabase Edge Function (Deno/TypeScript) |
+
+Não há servidor de aplicação próprio: o navegador conversa direto com o Supabase, e toda regra de segurança é imposta no banco.
+
+### Organização de arquivos
+
+```
+ferias/
+├── index.html           Estrutura da página (login, painel, abas, formulários)
+├── style.css            Variáveis de cor, layout, tela de login, tabelas, tags
+├── app.js               Lógica: dados, regras, renderização, eventos
+├── schema.sql           Tabelas, RLS, permissões e funções do banco
+└── ferias-usuarios.ts   Código da Edge Function "ferias-usuarios"
+```
+
+### Fluxo de dados
+
+```
+ Navegador (index.html + app.js)
+     │
+     ├─ 1. signInWithPassword ───────────────► Supabase Auth
+     │
+     ├─ 2. select ferias_perfis (meu perfil) ─► valida perfil existente e ativo
+     │
+     ├─ 3. carregar():
+     │       rpc ferias_colaboradores ───────► funcionários do RH + vínculo (sem salário)
+     │       select ferias_pedidos ──────────► pedidos de férias
+     │       select ferias_perfis ───────────► usuários (nomes de gerentes, aba Usuários)
+     │
+     ├─ 4. ações:
+     │       insert ferias_pedidos ──────────► novo pedido (sempre "pendente")
+     │       rpc ferias_mudar_pedido ────────► aprovar, recusar, dar baixa, excluir
+     │       rpc ferias_lancar ──────────────► lançamento direto
+     │       upsert/update/delete ferias_vinculos
+     │       functions.invoke ferias-usuarios ► criar usuário, trocar senha (Edge Function)
+     │
+     └─ 5. run(): após cada ação, recarrega os dados e redesenha a tela
+```
+
+O estado fica em um objeto único (`state`): usuário logado, aba ativa, filtro de KPI, lista de colaboradores (já com seus pedidos) e lista de usuários. Toda a interface é redesenhada a partir dele pela função `render()`.
+
+---
+
+## 2. Setup e execução
+
+### Pré-requisitos
+
+- Um projeto Supabase. Este sistema foi feito para o **mesmo projeto do sistema de RH**: as tabelas novas usam o prefixo `ferias_` e não alteram nenhuma tabela existente.
+- A tabela `public.funcionarios` do RH, com as colunas `codigo`, `nome`, `funcao`, `unidade` e `ativo`. É a fonte dos funcionários. Outras colunas dela (como salário) **nunca** são lidas.
+- Acesso ao SQL Editor e às Edge Functions do painel do Supabase.
+
+### Variáveis de configuração
+
+Não há arquivo `.env`: a aplicação roda no navegador e não tem etapa de build. A configuração fica em duas constantes no topo do `app.js`:
+
+```js
+const SUPABASE_URL = 'https://SEU-PROJETO.supabase.co';
+const SUPABASE_KEY = 'SUA-ANON-KEY'; // chave "anon/public"
+```
+
+| Constante | Onde obter | Observação |
+|---|---|---|
+| `SUPABASE_URL` | Project Settings > API > Project URL | |
+| `SUPABASE_KEY` | Project Settings > API > chave `anon` (public) | **Nunca** use a `service_role` aqui. A chave `anon` é pública por natureza; quem protege os dados são as políticas RLS. |
+
+Outra constante relevante: `DOMINIO = 'sistema.local'`. Quem digita só o usuário (por exemplo `maria`) é autenticado como `maria@sistema.local`, o mesmo padrão de e-mail interno do sistema de RH.
+
+A Edge Function recebe `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` automaticamente da plataforma; não é preciso configurá-las.
+
+### Instalação passo a passo
+
+1. **Banco:** abra o SQL Editor do projeto e execute o `schema.sql` inteiro. Ele cria as tabelas, as políticas RLS, as permissões de acesso e as funções.
+2. **Edge Function:** em Edge Functions > Deploy a new function > Via Editor, crie a função `ferias-usuarios` (nome exato), cole o conteúdo de `ferias-usuarios.ts` no `index.ts` e publique, mantendo a verificação de JWT ligada.
+3. **Primeiro Master:** crie um login em Authentication > Users (com "Auto Confirm User") e rode, trocando o e-mail:
+   ```sql
+   insert into ferias_perfis (id, nome, email, perfil)
+   select id, 'Administrador', email, 'Master' from auth.users where email = 'admin@suaempresa.com';
+   ```
+4. **Configuração:** preencha `SUPABASE_URL` e `SUPABASE_KEY` no `app.js`.
+5. **Execução:** sirva a pasta como site estático. Exemplos:
+   ```bash
+   cd ferias
+   python3 -m http.server 8080      # abra http://localhost:8080
+   ```
+   Também funciona abrindo o `index.html` direto no navegador. Em produção, qualquer hospedagem estática serve (GitHub Pages, Netlify, servidor interno).
+6. **Demais usuários:** entre como Master, abra "Usuários do Sistema" e crie os gerentes, o RH e o DP. Depois, o RH ou o DP vincula cada funcionário a um gerente na aba "Vínculos".
+
+### Dados de exemplo (opcional)
+
+O fim do `schema.sql` traz um bloco comentado que cria alguns colaboradores de teste. Ele depende de existir ao menos um gerente.
+
+---
+
+## 3. Autenticação e perfis
+
+- **Login:** e-mail (ou só o usuário) e senha, via `signInWithPassword`. O campo "Lembrar e-mail" guarda só o usuário/e-mail em `localStorage` (chave `ferias_email`); a senha nunca é guardada.
+- **Sessão:** configurada com `persistSession: false`. A sessão existe só na memória da página: recarregar ou fechar a aba exige novo login. O logout usa `signOut({ scope: 'local' })`, que encerra só esta sessão e não derruba o mesmo login em outros sistemas.
+- **Perfil:** depois do login, o app lê a linha do usuário em `ferias_perfis`. Sem linha, ou com `ativo = false`, o acesso é recusado e a sessão encerrada.
+- **Inativação:** um usuário inativado perde acesso imediatamente, porque as políticas RLS dependem de `ferias_perfil_atual()`, que devolve nulo para inativos.
+
+### Matriz de permissões
+
+| Ação | Gerente | RH | DP | Master |
+|---|:-:|:-:|:-:|:-:|
+| Ver colaboradores | só os seus | todos | todos | todos |
+| Criar pedido de férias | sim (só a própria equipe) | — | — | sim |
+| Aprovar ou recusar pedido | — | sim | — | sim |
+| Confirmar baixa | — | sim | sim | sim |
+| Lançamento direto (férias já realizadas) | — | sim | sim | sim |
+| Vincular funcionário a gerente, editar vínculo | — | sim | sim | sim |
+| Ajustar saldo | — | sim | sim | sim |
+| Exportar CSV | — | sim | sim | sim |
+| Criar usuário, trocar senha, inativar | — | — | — | sim |
+| Trocar a logo de fundo | — | — | — | sim |
+| Excluir pedido, remover vínculo | — | — | — | sim |
+
+No `app.js`, a constante `CAN` define essa matriz e a função `can(acao)` decide o que cada tela mostra. **Ela só controla a interface**: a regra real é imposta pelas políticas RLS e pelas funções do banco (seção 6).
+
+---
+
+## 4. Regras de negócio
+
+### Fluxo de um pedido
+
+```
+Gerente cria  ──►  Aguardando Aprovação RH  ──(RH aprova)──►  Aguardando Baixa DP  ──(DP/RH confirma)──►  Férias Agendadas
+                          │
+                          └──(RH recusa, com justificativa)──►  Recusada
+```
+
+| Status no banco | Rótulo na tela | Quem avança |
+|---|---|---|
+| `pendente` | Aguardando Aprovação RH | RH ou Master aprova/recusa |
+| `aprovada` | Aguardando Baixa DP | RH, DP ou Master confirmam a baixa |
+| `confirmada` | Férias Agendadas | — |
+| `recusada` | Recusada | — |
+
+- **Saldo:** descontado **na aprovação** (`pendente` → `aprovada`), pelo valor `dias + (abono ? 10 : 0)`. Excluir um pedido aprovado ou confirmado devolve o saldo. O banco recusa a operação se o saldo ficasse negativo.
+- **Abono pecuniário:** venda de 10 dias, que entram no custo do pedido junto com os dias de gozo.
+- **Validação do pedido (no navegador):** a data de início não pode estar no passado e o custo não pode passar do **saldo livre**, que é o saldo menos os pedidos ainda pendentes.
+- **Lançamento direto:** registra férias já realizadas ou combinadas fora do sistema. Entra como `confirmada`, sem aprovação, aceita datas passadas e só mexe no saldo se a opção "Descontar do saldo atual" estiver marcada. A justificativa fica como "Lançamento manual".
+- **Visão do DP:** na lista de pedidos, o DP vê só os `aprovada` e `confirmada`.
+
+### Status do colaborador (calculado em tempo real)
+
+A função `statusOf(e)` cruza a data de hoje com os pedidos **confirmados** do colaborador. A ordem de prioridade é:
+
+1. **Em Férias:** hoje está entre o início e o último dia de gozo.
+2. **Retornando em Breve:** em férias e faltam 5 dias ou menos para o fim.
+3. **Aguardando Aprovação:** existe pedido `pendente` ou `aprovada`.
+4. **Férias Agendadas:** existe pedido confirmado com início futuro.
+5. **Ativo / Trabalhando:** nenhum dos casos acima.
+
+O último dia de gozo é `inicio + dias - 1`.
+
+### Alerta de vencimento (regra dos 60 dias)
+
+`urgencia(e)` só se aplica a quem tem **saldo maior que zero**. Calcula os dias até `limite2` (data limite do 2º período concessivo):
+
+| Dias até o limite | Efeito |
+|---|---|
+| 31 a 60 | Linha amarela e tag "Vence em X dias"; banner laranja |
+| 30 ou menos | Linha vermelha e tag; banner vermelho |
+| Negativo | Tag "Vencido há X dias" |
+
+O banner no topo lista os colaboradores em alerta visíveis ao usuário, ordenados pelo menor prazo.
+
+### Outras regras
+
+- **"Já pode sair de férias":** tag exibida para quem não tem nenhum pedido, tem saldo e já completou 365 dias desde a admissão (e não está em alerta).
+- **Cartões do topo (KPIs):** Total de Colaboradores, Em Férias Hoje, Retornando em 5 dias, Pedidos Pendentes e Vencimento < 60 dias. Clicar em um filtra a lista; "Pedidos Pendentes" abre a aba Solicitações.
+- **Colaborador sem vínculo:** não entra no monitoramento, nos alertas nem nas contagens. Aparece só na aba Vínculos, em destaque, até receber um gerente.
+- **Exportação CSV:** separador `;`, codificação UTF-8 com BOM (abre direto no Excel), respeitando os filtros da tela. Colunas: código, nome, cargo, setor, gerente, status, limite do 2º período e saldo.
+
+---
+
+## 5. Módulos da interface (`app.js`)
+
+O arquivo é organizado em seções numeradas por comentários.
+
+| Seção | Conteúdo |
+|---|---|
+| 1. Configuração | URL e chave, cliente Supabase, constantes de status, `CAN`/`can`, `state`, utilitários (`esc` contra XSS, `btn`, `mgr`, `key`, `emailDe`) |
+| 2. Datas | Funções sobre datas no formato `AAAA-MM-DD` em horário local: `hoje`, `addDays`, `diff`, `fmt`, `fim` |
+| 3. Dados | `carregar()` (busca funcionários, pedidos e usuários), `run()` (executa uma consulta, recarrega e redesenha), `usuarios()` (chama a Edge Function) |
+| 4. Regras de negócio | `team`, `statusOf`, `urgencia`, `podeSair`, `custo`, `disponivel`, definição dos KPIs |
+| 5. Renderização | `render` e as funções `renderBanner`, `renderKpis`, `renderFilters`, `renderTable`, `renderRequests`, `renderVinculos`, `renderUsers` |
+| 6. Ações | `acao` (pedidos), `acaoEmp` (vínculos, saldo), `exportCsv`, `applyLogo` |
+| 7. Login | `entrar` (valida perfil e carrega), `carregando` (animação de 6 bolinhas), `preencherLogin` |
+| 8. Eventos | `bind()` liga formulários, botões, filtros e tabelas |
+| 9. Início | Liga os eventos e abre sempre na tela de login |
+
+A tradução dos dados do RH para a tela acontece em `carregar()`: `unidade` vira `setor` e `funcao` vira `cargo`. O funcionário do RH é identificado pela dupla **unidade + código** (função `key`).
+
+A tela de login e a animação de carregamento ficam em `style.css`: fundo escuro, cartão de vidro e uma luz que percorre a borda (gradiente cônico animado com `@property --ang`). Quem usa "reduzir movimento" no sistema vê as animações paradas.
+
+---
+
+## 6. Camada de dados: APIs, funções e Edge Function
+
+O sistema não tem rotas próprias. As chamadas são feitas à API REST automática do Supabase (PostgREST), às funções do banco (RPC) e à Edge Function.
+
+### Tabelas (REST)
+
+| Operação | Chamada | Quem consegue (RLS) |
+|---|---|---|
+| Ler perfis | `GET /rest/v1/ferias_perfis` | qualquer usuário ativo |
+| Inativar/reativar usuário | `PATCH /rest/v1/ferias_perfis?id=eq.{id}` | Master |
+| Ler pedidos | `GET /rest/v1/ferias_pedidos` | Master/RH/DP todos; gerente só os dos seus vinculados |
+| Criar pedido | `POST /rest/v1/ferias_pedidos` | Gerente (da própria equipe) e Master, sempre como `pendente` |
+| Criar/editar vínculo | `POST` (upsert em `unidade,codigo`) e `PATCH /rest/v1/ferias_vinculos` | RH, DP, Master |
+| Remover vínculo | `DELETE /rest/v1/ferias_vinculos?id=eq.{id}` | Master |
+| Ler/gravar logo | `GET`/`POST /rest/v1/ferias_config` | leitura: todos; gravação: Master |
+
+Não existe política de `UPDATE` nem `DELETE` em `ferias_pedidos`: pedidos só mudam pelas funções abaixo.
+
+### Funções do banco (RPC)
+
+Todas são `SECURITY DEFINER` com `search_path = public`, e a execução é revogada de `public` e `anon`.
+
+| Função | Chamada | Quem pode | O que faz |
+|---|---|---|---|
+| `ferias_perfil_atual()` | uso interno (RLS) | — | Devolve o perfil do usuário logado, ou nulo se inativo ou sem perfil |
+| `ferias_colaboradores()` | `POST /rest/v1/rpc/ferias_colaboradores` | Master, RH, DP, Gerente | Junta `funcionarios` (RH) com `ferias_vinculos`. Só funcionários ativos. Master/RH/DP recebem todos (inclusive sem vínculo); gerente só os vinculados a ele. **Não devolve salário.** |
+| `ferias_mudar_pedido(p, acao, j)` | `POST /rest/v1/rpc/ferias_mudar_pedido` | conforme a ação | Ações: `ok` (RH/Master aprova e desconta saldo), `no` (RH/Master recusa; exige justificativa `j`), `fim` (RH/DP/Master confirma a baixa), `del` (Master exclui e devolve o saldo). Qualquer outra combinação gera erro "Ação não permitida". |
+| `ferias_lancar(p_vinculo, p_inicio, p_dias, p_abono, p_descontar)` | `POST /rest/v1/rpc/ferias_lancar` | RH, DP, Master | Insere pedido já `confirmada`; desconta o saldo só se `p_descontar` for verdadeiro |
+
+### Edge Function `ferias-usuarios`
+
+Existe porque criar logins exige a chave `service_role`, que não pode ficar no navegador. É chamada por `sb.functions.invoke('ferias-usuarios', { body })`.
+
+**Verificações em toda chamada:** o token do chamador é validado e o perfil dele em `ferias_perfis` precisa ser **Master e ativo**; caso contrário responde 401 ou 403.
+
+| Ação (`acao`) | Corpo | Comportamento |
+|---|---|---|
+| `salvar` | `nome`, `email`, `perfil`, `setor`, `senha` | Se o login **não existe**, cria o usuário já confirmado (senha obrigatória, mínimo 6 caracteres). Se **já existe** (por exemplo, um login do sistema de RH), apenas cria ou atualiza o perfil, sem tocar na senha. Um Master existente não pode ser alterado por aqui. |
+| `senha` | `id`, `senha` | Troca a senha de um usuário que tenha perfil no sistema de férias. Não afeta logins que só existem no RH. |
+
+Respostas: `{ "ok": true }` em sucesso ou `{ "erro": "mensagem" }` com status 4xx/5xx. A mensagem de erro é exibida ao usuário em um alerta.
+
+---
+
+## 7. Estrutura de dados
+
+### Diagrama de relacionamento
+
+```
+auth.users (Supabase)
+    │ 1:1
+ferias_perfis ───────────────┐
+    │ 1:N (gerente_id)       │
+ferias_vinculos ◄────────────┘      funcionarios (RH, só leitura)
+    │  unidade + codigo  ═══════════════ unidade + codigo
+    │ 1:N (vinculo_id)
+ferias_pedidos
+
+ferias_config (independente)
+```
+
+A ligação com `funcionarios` é lógica, pela dupla `unidade` + `codigo`; não há chave estrangeira para a tabela do RH.
+
+### `ferias_perfis` — quem pode entrar no sistema
+
+| Coluna | Tipo | Regras |
+|---|---|---|
+| `id` | uuid | PK; referencia `auth.users` (`on delete cascade`) |
+| `nome` | text | obrigatório |
+| `email` | text | obrigatório |
+| `perfil` | text | `Master`, `RH`, `DP` ou `Gerente` |
+| `setor` | text | opcional; usado só por gerentes (nome da equipe) |
+| `ativo` | boolean | padrão `true` |
+
+### `ferias_vinculos` — funcionário do RH ligado a um gerente
+
+| Coluna | Tipo | Regras |
+|---|---|---|
+| `id` | bigint | PK, gerado automaticamente |
+| `unidade` | text | obrigatório; vem do RH |
+| `codigo` | text | obrigatório; vem do RH |
+| `gerente_id` | uuid | obrigatório; referencia `ferias_perfis(id)` |
+| `admissao` | date | obrigatório (o RH não guarda essa data) |
+| `limite2` | date | obrigatório; fim do 2º período concessivo |
+| `saldo` | int | padrão 30; `check (saldo >= 0)` |
+
+Restrição `unique (unidade, codigo)`.
+
+### `ferias_pedidos` — pedidos de férias
+
+| Coluna | Tipo | Regras |
+|---|---|---|
+| `id` | bigint | PK, gerado automaticamente |
+| `vinculo_id` | bigint | referencia `ferias_vinculos(id)` (`on delete cascade`) |
+| `inicio` | date | obrigatório |
+| `dias` | int | `check (dias between 1 and 30)` |
+| `abono` | boolean | padrão `false` (venda de 10 dias) |
+| `status` | text | `pendente` (padrão), `aprovada`, `confirmada` ou `recusada` |
+| `justificativa` | text | motivo da recusa ou "Lançamento manual" |
+
+### `ferias_config` — configurações
+
+| Coluna | Tipo | Regras |
+|---|---|---|
+| `chave` | text | PK (hoje só `logo`) |
+| `valor` | text | para a logo, a imagem em base64 (data URL), limitada a 500 KB pela interface |
+
+### Tabela do RH usada (somente leitura)
+
+`public.funcionarios`: `codigo`, `nome`, `funcao`, `unidade`, `ativo`. As demais colunas da tabela (como `salario`) não são lidas pelo sistema.
+
+### Políticas RLS
+
+| Tabela | Política | Comando | Regra |
+|---|---|---|---|
+| `ferias_perfis` | `perfis_ler` | select | a própria linha, ou qualquer perfil se o usuário estiver ativo |
+| `ferias_perfis` | `perfis_master` | todos | só Master |
+| `ferias_vinculos` | `vinc_ler` | select | Master/RH/DP todos; gerente só `gerente_id = auth.uid()` |
+| `ferias_vinculos` | `vinc_inserir`, `vinc_editar` | insert, update | RH, DP, Master |
+| `ferias_vinculos` | `vinc_remover` | delete | só Master |
+| `ferias_pedidos` | `ped_ler` | select | Master/RH/DP todos; gerente só os dos seus vinculados |
+| `ferias_pedidos` | `ped_inserir` | insert | `status = 'pendente'` e (Master, ou Gerente dono do vínculo) |
+| `ferias_config` | `config_ler` | select | anônimos e autenticados (a logo aparece na tela de login) |
+| `ferias_config` | `config_gravar` | todos | só Master |
+
+### Permissões de tabela (`GRANT`)
+
+Projetos novos do Supabase não liberam tabelas criadas pelo SQL Editor para a API. O `schema.sql` concede explicitamente:
+
+- `authenticated`: `select, insert, update, delete` em `ferias_perfis` e `ferias_vinculos`; `select, insert` em `ferias_pedidos`; `select, insert, update` em `ferias_config`.
+- `anon`: `select` em `ferias_config`.
+- `service_role`: `select, insert, update` em `ferias_perfis` (usado pela Edge Function).
+
+---
+
+## 8. Segurança
+
+- **A segurança está no banco.** A chave `anon` no navegador é pública por definição; sem uma sessão de usuário ativo, as políticas RLS não devolvem dados. Esconder botões na interface é só conveniência.
+- **Chave de serviço isolada.** A `service_role` existe apenas dentro da Edge Function, nunca no código do navegador.
+- **Funções `SECURITY DEFINER`** fixam o `search_path`, verificam o perfil do chamador dentro da própria função e têm a execução revogada de `public` e `anon`.
+- **Salários protegidos.** O RH guarda salário na tabela `funcionarios`; a função `ferias_colaboradores()` escolhe explicitamente as colunas devolvidas e não inclui esse dado.
+- **Fluxo imposto no servidor.** Pedidos não têm `UPDATE`/`DELETE` direto; só a função `ferias_mudar_pedido` altera o status, e ela valida quem pode fazer cada passo.
+- **XSS.** Todo texto vindo do banco é escapado antes de entrar no HTML (`esc`).
+- **Sessão.** Só em memória, sem login automático; logout local.
+- **Dependências externas.** Lucide e supabase-js são carregados de CDN com versão fixa. Para ambientes mais restritos, hospede os dois arquivos junto do sistema.
+
+---
+
+## 9. Limitações conhecidas
+
+- Não há verificação de sobreposição de datas entre pedidos do mesmo colaborador.
+- Não há trilha de auditoria (quem aprovou ou excluiu o quê e quando).
+- A política de senha é só o mínimo de 6 caracteres da Edge Function.
+- Todos os registros visíveis ao usuário são carregados de uma vez; sem paginação. Adequado para algumas centenas de funcionários.
+- O saldo é um número mantido manualmente (e pelas aprovações); o sistema não calcula períodos aquisitivos a partir da admissão. A data limite do 2º período é informada no vínculo.
+- O "Descontar do saldo atual" do lançamento direto depende do operador saber se o saldo informado já considerava aquelas férias.
+- Depende da tabela `funcionarios` do RH: se o nome das colunas mudar, a função `ferias_colaboradores()` precisa ser ajustada.

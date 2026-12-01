@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Controle de Férias</title>
+  <!-- Ícone da aba do navegador (favicon): SVG embutido, não precisa de arquivo extra.
+       Para usar uma imagem sua, troque a linha abaixo por: <link rel="icon" type="image/png" href="icone.png"> -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23F6C56B'/%3E%3Crect x='11' y='15' width='42' height='38' rx='7' fill='white'/%3E%3Cpath d='M11 22a7 7 0 0 1 7-7h28a7 7 0 0 1 7 7v7H11z' fill='%23383838'/%3E%3Crect x='20' y='9' width='6' height='13' rx='3' fill='%23383838' stroke='%23F6C56B' stroke-width='2.5'/%3E%3Crect x='38' y='9' width='6' height='13' rx='3' fill='%23383838' stroke='%23F6C56B' stroke-width='2.5'/%3E%3Cg fill='%23F6C56B'%3E%3Ccircle cx='21' cy='38' r='3.2'/%3E%3Ccircle cx='32' cy='38' r='3.2'/%3E%3Ccircle cx='43' cy='38' r='3.2'/%3E%3Ccircle cx='21' cy='47' r='3.2'/%3E%3Ccircle cx='32' cy='47' r='3.2'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/lucide@0.460.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.min.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="logo-bg"></div>
+
+  <!-- Login: vidro escuro com luz percorrendo a borda -->
+  <section id="login" class="center">
+    <div class="login-box">
+      <h1><i data-lucide="calendar-days"></i> Controle de Férias</h1>
+      <p>Entre com seu usuário e senha</p>
+      <form id="loginForm" class="login-form">
+        <div class="grupo">
+          <label for="lgUser">Usuário ou e-mail</label>
+          <span class="campo"><i data-lucide="user"></i>
+            <input id="lgUser" name="email" required autocomplete="username" autocapitalize="none">
+          </span>
+        </div>
+        <div class="grupo">
+          <label for="lgSenha">Senha</label>
+          <span class="campo"><i data-lucide="lock"></i>
+            <input id="lgSenha" type="password" name="senha" required autocomplete="current-password">
+            <button type="button" class="olho" id="olho" aria-label="Mostrar senha"><i data-lucide="eye"></i></button>
+          </span>
+        </div>
+        <label class="lembrar"><input type="checkbox" id="lembrar"> Lembrar e-mail</label>
+        <button class="btn accent" type="submit"><i data-lucide="log-in"></i> Entrar</button>
+        <p id="loginErr" class="err" role="alert"></p>
+      </form>
+    </div>
+  </section>
+
+  <div id="main" hidden>
+    <header class="glass topbar">
+      <h1><i data-lucide="calendar-days"></i> Controle de Férias</h1>
+      <div class="grow who">
+        <button type="button" id="meAvatar" class="avatar" title="Clique para escolher a sua foto" aria-label="Escolher a minha foto"></button>
+        <span id="whoami"></span>
+        <button type="button" id="meAvatarX" class="avatar-x" title="Remover a minha foto" aria-label="Remover a minha foto" hidden>×</button>
+        <input type="file" id="fotoFile" accept="image/*" hidden>
+      </div>
+      <label id="logoBtn" class="btn ghost" hidden>
+        <i data-lucide="image"></i> Logo
+        <input type="file" id="logoFile" accept="image/*" hidden>
+      </label>
+      <button class="btn" id="logout"><i data-lucide="log-out"></i> Sair</button>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+    <section id="kpis" class="kpis"></section>
+
+    <nav class="tabs glass">
+      <button data-tab="geral"><i data-lucide="layout-dashboard"></i> Visão Geral</button>
+      <button data-tab="solic"><i data-lucide="clipboard-check"></i> Solicitações e Aprovações</button>
+      <button data-tab="cad" id="tabCad"><i data-lucide="link"></i> Vínculos</button>
+      <button data-tab="usr" id="tabUsr"><i data-lucide="shield-check"></i> Usuários do Sistema</button>
+    </nav>
+
+    <!-- Aba 1: monitoramento -->
+    <section id="geral" class="panel glass" data-panel>
+      <div class="toolbar">
+        <input id="q" type="search" placeholder="Buscar por nome, cargo ou código...">
+        <select id="fSetor"></select>
+        <select id="fStatus"></select>
+        <button class="btn ghost" id="kpiChip" hidden></button>
+        <button class="btn accent" id="export" hidden><i data-lucide="download"></i> Exportar CSV</button>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead id="thead"></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Aba 2: solicitações -->
+    <section id="solic" class="panel glass" data-panel hidden>
+      <form id="reqForm" class="form" hidden>
+        <p class="hint" id="reqRegra" hidden></p>
+        <label>Colaborador <select name="emp" required></select></label>
+        <label>Início das férias <input type="date" name="inicio" required></label>
+        <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
+        <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (vender 10 dias)</label>
+        <button class="btn accent" type="submit"><i data-lucide="send"></i> Solicitar</button>
+      </form>
+
+      <form id="lancForm" class="form" hidden>
+        <p class="hint">Lançamento direto (RH, DP e Master): registra férias já gozadas ou combinadas fora do sistema. Entram como confirmadas, sem passar pela aprovação, e aceitam datas passadas.</p>
+        <label>Colaborador <select name="emp" required></select></label>
+        <label>Início <input type="date" name="inicio" required></label>
+        <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
+        <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (10 dias vendidos)</label>
+        <label class="check"><input type="checkbox" name="descontar"> Descontar do saldo atual</label>
+        <button class="btn ghost" type="submit"><i data-lucide="history"></i> Lançar férias</button>
+      </form>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>Colaborador</th><th>Início</th><th>Fim</th><th>Dias</th><th>Situação</th><th>Justificativa</th><th>Ações</th></tr>
+          </thead>
+          <tbody id="reqBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Aba 3: vínculo funcionário (RH) ↔ gerente (RH, DP e Master) -->
+    <section id="cad" class="panel glass" data-panel hidden>
+      <form id="empForm" class="form">
+        <input type="hidden" name="unidade"><input type="hidden" name="codigo">
+        <label class="ac">Funcionário
+          <input id="vinNome" type="search" autocomplete="off" role="combobox" aria-expanded="false"
+                 aria-controls="vinLista" aria-autocomplete="list"
+                 placeholder="Digite nome, código ou unidade">
+          <ul id="vinLista" class="ac-lista" role="listbox" hidden></ul>
+        </label>
+        <label>Responsável (gerente ou DP) <select name="gerente_id" required></select></label>
+        <label>Data de admissão <input type="date" name="admissao" required></label>
+        <label>Data limite do 2º período <input type="date" name="limite2" required></label>
+        <label>Saldo atual (dias) <input type="number" name="saldo" min="0" max="60" value="30" required></label>
+        <button class="btn accent" type="submit"><i data-lucide="link"></i> Salvar vínculo</button>
+        <button class="btn ghost" type="reset">Limpar</button>
+      </form>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Cód.</th><th>Funcionário</th><th>Unidade</th><th>Responsável</th><th>Admissão</th><th>Limite 2º período</th><th>Ações</th></tr></thead>
+          <tbody id="vinBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Aba 4: usuários do sistema (Master) -->
+    <section id="usr" class="panel glass" data-panel hidden>
+      <form id="usrForm" class="form">
+        <label>Nome <input name="nome" required></label>
+        <label>Usuário ou e-mail (login) <input name="email" required autocapitalize="none"></label>
+        <label>Senha (login novo) <input type="password" name="senha" minlength="6" autocomplete="new-password"></label>
+        <label>Perfil
+          <select name="perfil"><option>Gerente</option><option>RH</option><option>DP</option><option>Master</option></select>
+        </label>
+        <label>Setor / equipe (gerentes) <input name="setor"></label>
+        <button class="btn accent" type="submit"><i data-lucide="user-plus"></i> Salvar usuário</button>
+      </form>
+      <p class="hint">Login novo: informe a senha e ele é criado. Login que já existe (ex.: do sistema de RH): deixe a senha em branco para só liberar o acesso. Para trocar a senha de alguém, use o botão Senha. Para passar o sistema a outra pessoa, crie-a com o perfil Master e depois inative o Master antigo.</p>
+      <p class="hint">Unidades: DP e Gerente só enxergam funcionários das unidades ligadas a eles (sem nenhuma unidade, não veem ninguém). Master e RH veem todas. Use o botão Unidades para escolher uma ou mais.</p>
+      <form id="uniForm" class="form" hidden>
+        <strong id="uniTitulo" class="hint"></strong>
+        <div id="uniLista" class="uni-lista"></div>
+        <button class="btn accent" type="submit">Salvar unidades</button>
+        <button class="btn ghost" type="button" id="uniCancelar">Cancelar</button>
+      </form>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Setor</th><th>Unidades</th><th>Situação</th><th>Ações</th></tr></thead>
+          <tbody id="usrBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <!-- Carregando: 6 bolinhas girando -->
+  <div id="carregando" class="carregando" hidden role="status" aria-label="Carregando">
+    <div class="bolinhas"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <p>Carregando...</p>
+  </div>
+</body>
+</html>
