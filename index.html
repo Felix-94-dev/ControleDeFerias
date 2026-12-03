@@ -45,6 +45,17 @@
     <header class="glass topbar">
       <h1><i data-lucide="calendar-days"></i> Controle de Férias</h1>
       <div class="grow who">
+        <div class="sino-wrap">
+          <button type="button" id="sino" class="sino" aria-label="Alertas" aria-haspopup="true" aria-expanded="false" hidden>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            <span id="sinoN" class="sino-n" hidden>0</span>
+          </button>
+          <div id="sinoPainel" class="sino-painel" role="dialog" aria-label="Alertas" hidden>
+            <div class="sino-topo"><strong>Alertas</strong>
+              <button type="button" id="sinoTodas" class="btn sm ghost">Marcar todas como lidas</button></div>
+            <div id="sinoLista" class="sino-lista"></div>
+          </div>
+        </div>
         <button type="button" id="meAvatar" class="avatar" title="Clique para escolher a sua foto" aria-label="Escolher a minha foto"></button>
         <span id="whoami"></span>
         <button type="button" id="meAvatarX" class="avatar-x" title="Remover a minha foto" aria-label="Remover a minha foto" hidden>×</button>
@@ -103,6 +114,16 @@
         <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (10 dias vendidos)</label>
         <label class="check"><input type="checkbox" name="descontar"> Descontar do saldo atual</label>
         <button class="btn ghost" type="submit"><i data-lucide="history"></i> Lançar férias</button>
+      </form>
+      <form id="reduzForm" class="form" hidden>
+        <strong id="redTitulo" class="hint"></strong>
+        <p class="hint" id="redInfo"></p>
+        <label>Nova quantidade de dias <input type="number" name="dias" min="1" step="1" inputmode="numeric" required></label>
+        <label class="grande">Justificativa da redução (obrigatória)
+          <textarea name="just" rows="2" maxlength="300" required placeholder="Ex.: 8 faltas não justificadas no período aquisitivo"></textarea></label>
+        <p class="hint err-msg" id="redErr" role="alert"></p>
+        <button class="btn accent" type="submit" id="redOk" disabled>Confirmar redução</button>
+        <button class="btn ghost" type="button" id="redCancelar">Cancelar</button>
       </form>
       <div class="scroll">
         <table>

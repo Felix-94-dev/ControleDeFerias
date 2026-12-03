@@ -18,7 +18,8 @@ const REQ_LABEL = { pendente: ['Aguardando Aprovação', 'pend'], aprovada: ['Ag
   confirmada: ['Férias Agendadas', 'agendada'], recusada: ['Recusada', 'no'] };
 
 // uu = unidades de cada usuário DP/Gerente ({usuario_id, unidade}); uuOk = migracao_unidades.sql já foi aplicada no banco
-const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false };
+// alertas = sino (ferias_alertas do usuário logado); alertasOk = migracao_alertas.sql já foi aplicada no banco
+const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false, alertas: [], alertasOk: false };
 
 // Permissões por ação (perfis autorizados). 'master' = logo, usuários e exclusões.
 // A regra real fica no banco (RLS e funções); aqui só decide o que a tela mostra.
@@ -78,21 +79,100 @@ const fim = f => addDays(f.inicio, f.dias - 1);                 // último dia d
 /* ---------- 3. Dados (Supabase) ---------- */
 // Funcionários do RH (já com vínculo), pedidos e usuários; o banco filtra por perfil.
 async function carregar() {
-  const [c, p, u, uu] = await Promise.all([
+  const [c, p, u, uu, al] = await Promise.all([
     sb.rpc('ferias_colaboradores'),
     sb.from('ferias_pedidos').select('*'),
     sb.from('ferias_perfis').select('*').order('nome'),
     sb.from('ferias_usuario_unidades').select('*'),
+    sb.from('ferias_alertas').select('*').order('criado_em', { ascending: false }).limit(50),
   ]);
   const err = c.error || p.error || u.error;
   if (err) return alert(err.message);
-  // tolerante: se a migração das unidades ainda não rodou, o sistema segue funcionando sem elas
+  // tolerante: se uma migração ainda não rodou, o sistema segue funcionando sem essa parte
   state.uuOk = !uu.error; state.uu = uu.error ? [] : uu.data;
+  state.alertasOk = !al.error; state.alertas = al.error ? [] : al.data;
   // traduz as colunas do RH para os nomes usados na tela (unidade = setor, função = cargo)
   state.db = c.data.map(r => ({ id: r.vinculo_id, codigo: r.codigo, nome: r.nome, cargo: r.funcao, setor: r.unidade,
     gerente_id: r.gerente_id, admissao: r.admissao, limite2: r.limite2, saldo: r.saldo,
     ferias: p.data.filter(f => f.vinculo_id === r.vinculo_id) }));
   state.users = u.data;
+}
+
+/* ---------- Sino de alertas ---------- */
+// RH/DP/Master: novas solicitações pendentes. Gerente (ou DP responsável): aprovada, recusada ou dias reduzidos.
+// Os alertas são criados pelo banco; cada usuário só enxerga e marca como lidos os próprios.
+let timerAlertas = null;
+async function carregarAlertas() {
+  if (!state.user) return;
+  const r = await sb.from('ferias_alertas').select('*').order('criado_em', { ascending: false }).limit(50);
+  if (r.error) return;
+  // chegou alerta novo: recarrega também os pedidos, para o atalho "Ver solicitação" achar a linha
+  if (r.data.some(a => !state.alertas.some(x => x.id === a.id))) { await carregar(); return render(); }
+  state.alertasOk = true; state.alertas = r.data;
+  renderSino();
+}
+// A cada minuto e ao voltar para a aba, busca alertas novos (sem recarregar a página)
+function iniciarAlertas() {
+  clearInterval(timerAlertas);
+  timerAlertas = setInterval(() => { if (!document.hidden) carregarAlertas(); }, 60000);
+}
+const pararAlertas = () => clearInterval(timerAlertas);
+
+const diasTxt = n => `${n} ${n === 1 ? 'dia' : 'dias'}`;
+function alertaHtml(a) {
+  const d = a.dados || {}, linha = (r, v) => v ? `<div><span class="al-r">${r}</span> ${v}</div>` : '';
+  const periodo = d.inicio ? `${fmt(d.inicio)} a ${fmt(addDays(d.inicio, d.dias - 1))} (${diasTxt(d.dias)}${d.abono ? ' + abono' : ''})` : '';
+  const quem = d.por ? `${esc(d.por)} (${esc(d.por_perfil)})` : '';
+  const func = `${esc(d.funcionario)}${d.unidade ? ' · ' + esc(d.unidade) : ''}`;
+  let titulo, corpo;
+  if (a.tipo === 'nova') {
+    titulo = 'Nova solicitação de férias';
+    corpo = linha('Funcionário:', func) + linha('Solicitante:', esc(d.responsavel)) + linha('Período:', periodo);
+  } else if (a.tipo === 'aprovada') {
+    titulo = 'Solicitação aprovada';
+    corpo = linha('Funcionário:', func) + linha('Aprovada por:', quem) + linha('Período:', periodo);
+  } else if (a.tipo === 'recusada') {
+    titulo = 'Solicitação recusada';
+    corpo = linha('Funcionário:', func) + linha('Recusada por:', quem) + linha('Justificativa:', esc(d.justificativa));
+  } else {
+    titulo = d.aprovou ? 'Aprovada com redução de dias' : 'Dias de férias reduzidos';
+    corpo = linha('Funcionário:', func) + linha('Por:', quem)
+      + `<div class="al-dias"><span>Solicitado <b>${diasTxt(d.dias_original)}</b></span> → <span>Nova quantidade aprovada <b>${diasTxt(d.dias_novo)}</b></span></div>`
+      + linha('Justificativa:', esc(d.justificativa)) + linha('Período:', periodo);
+  }
+  const quando = new Date(a.criado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  return `<article class="al ${a.lida ? '' : 'nova'} al-${a.tipo}">
+    <header><b>${titulo}</b><time>${quando}</time></header>${corpo}
+    <footer>${a.pedido_id ? btn(`data-al-ver="${a.id}" data-p="${a.pedido_id}"`, 'Ver solicitação', 'accent') : ''}
+      ${a.lida ? '' : btn(`data-al-lida="${a.id}"`, 'Marcar como lida', 'ghost')}</footer></article>`;
+}
+function renderSino() {
+  $('#sino').hidden = !state.alertasOk; // sem a migração do banco, o sino fica oculto
+  const n = state.alertas.filter(a => !a.lida).length, bd = $('#sinoN');
+  bd.hidden = !n; bd.textContent = n > 99 ? '99+' : n;
+  $('#sino').setAttribute('aria-label', n ? `Alertas: ${n} não lido${n > 1 ? 's' : ''}` : 'Alertas');
+  $('#sinoTodas').disabled = !n;
+  $('#sinoLista').innerHTML = state.alertas.map(alertaHtml).join('') || '<p class="hint al-vazio">Nenhum alerta por enquanto.</p>';
+}
+function sinoAberto(abrir) {
+  $('#sinoPainel').hidden = !abrir; $('#sino').setAttribute('aria-expanded', abrir);
+  if (abrir) carregarAlertas();
+}
+// Marca como lidos (ids = lista, ou null = todos); atualiza o contador na hora e confirma no banco
+async function marcarLidas(ids) {
+  state.alertas.forEach(a => { if (!a.lida && (!ids || ids.includes(a.id))) a.lida = true; });
+  renderSino();
+  const { error } = await sb.rpc('ferias_marcar_lidas', { p_ids: ids });
+  if (error) { alert(error.message); carregarAlertas(); }
+}
+// Atalho do alerta: abre a aba Solicitações, rola até o pedido e o destaca
+function irParaSolicitacao(pedidoId, alertaId) {
+  marcarLidas([alertaId]); sinoAberto(false);
+  state.tab = 'solic'; render();
+  const tr = document.querySelector(`#reqBody tr[data-pedido="${pedidoId}"]`);
+  if (!tr) return alert('Esta solicitação não está mais disponível (foi excluída ou está fora das suas unidades).');
+  tr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  tr.classList.add('flash'); setTimeout(() => tr.classList.remove('flash'), 2500);
 }
 
 // Executa uma consulta/RPC; em caso de sucesso recarrega e redesenha.
@@ -192,7 +272,7 @@ function render() {
   $$('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
   $('#reqForm').hidden = !can('criar') || !paraSolicitar().length; // DP sem funcionário vinculado não tem o que solicitar
   $('#lancForm').hidden = !can('lancar');
-  aplicarRegraData(); renderFoto();
+  aplicarRegraData(); renderFoto(); renderSino();
   window.lucide && lucide.createIcons();
 }
 
@@ -267,9 +347,13 @@ function renderRequests() {
     const acoes = [
       f.status === 'pendente' && can('aprovar') ? b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
       f.status === 'aprovada' && can('baixa') ? b('fim', 'Confirmar baixa', 'accent') : '',
+      // RH, DP e Master podem reduzir os dias (faltas não justificadas), com justificativa obrigatória
+      can('aprovar') && f.status !== 'recusada' && f.dias > 1 ? b('red', 'Reduzir dias', 'ghost') : '',
       can('master') ? b('del', 'Excluir', 'red') : ''].join(' ');
-    return `<tr><td>${esc(e.nome)}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
-      <td>${f.dias}${f.abono ? ' + 10 (abono)' : ''}</td><td><span class="tag s-${cls}">${label}</span></td>
+    const reduzido = f.dias_original && f.dias_original !== f.dias
+      ? `<small class="reduzido">Reduzido de ${f.dias_original} para ${f.dias} dias — ${esc(f.reducao_justificativa || '')}</small>` : '';
+    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
+      <td>${f.dias}${f.abono ? ' + 10 (abono)' : ''}${reduzido}</td><td><span class="tag s-${cls}">${label}</span></td>
       <td>${esc(f.justificativa || '—')}</td><td>${acoes}</td></tr>`;
   }).join('') || `<tr><td class="empty" colspan="7">Nenhuma solicitação.</td></tr>`;
 }
@@ -335,8 +419,38 @@ function abrirUnidades(id) {
 }
 
 /* ---------- 6. Ações ---------- */
-// Pedido: aprovar/recusar (RH), confirmar baixa (DP), excluir (Master). A regra roda no banco.
+// Redução de dias (RH/DP/Master): a justificativa é obrigatória, na tela e no banco.
+const MIN_JUST = 5;
+function pedidoPorId(id) {
+  for (const e of team()) { const f = e.ferias.find(x => x.id === id); if (f) return { e, f }; }
+}
+function abrirReducao(id) {
+  const x = pedidoPorId(id); if (!x) return;
+  const { e, f } = x, form = $('#reduzForm');
+  form.dataset.p = id; form.dataset.atual = f.dias;
+  $('#redTitulo').textContent = `Reduzir dias de ${e.nome} — ${fmt(f.inicio)} (${diasTxt(f.dias)} solicitados)`;
+  $('#redInfo').textContent = f.status === 'pendente'
+    ? 'Ao confirmar, o pedido é aprovado já com a nova quantidade de dias e o gerente é avisado.'
+    : 'A diferença de dias volta para o saldo do funcionário e o gerente é avisado.';
+  form.elements.dias.max = f.dias - 1; form.elements.dias.value = ''; form.elements.just.value = '';
+  validarReducao();
+  form.hidden = false;
+  form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  form.elements.dias.focus();
+}
+// Só libera o botão com uma quantidade menor que a atual e a justificativa preenchida
+function validarReducao() {
+  const f = $('#reduzForm'), atual = +f.dataset.atual, n = +f.elements.dias.value, j = f.elements.just.value.trim();
+  const diasOk = Number.isInteger(n) && n >= 1 && n < atual, justOk = j.length >= MIN_JUST;
+  $('#redErr').textContent = f.elements.dias.value && !diasOk ? `A nova quantidade deve ser um número de 1 a ${atual - 1}.`
+    : f.elements.just.value && !justOk ? `A justificativa precisa ter pelo menos ${MIN_JUST} caracteres.` : '';
+  $('#redOk').disabled = !(diasOk && justOk);
+  return diasOk && justOk;
+}
+
+// Pedido: aprovar/recusar/reduzir (RH, DP, Master), confirmar baixa (DP), excluir (Master). A regra roda no banco.
 async function acao(a, p) {
+  if (a === 'red') return abrirReducao(+p);
   let j = null;
   if (a === 'no') {
     j = (prompt('Justificativa da recusa (obrigatória):') || '').trim();
@@ -487,7 +601,7 @@ async function entrar(uid) {
   $('#export').hidden = !can('csv');
   $('#logoBtn').hidden = $('#tabUsr').hidden = !can('master');
   $('#login').hidden = true; $('#main').hidden = false;
-  render();
+  render(); iniciarAlertas();
 }
 
 /* ---------- 8. Eventos ---------- */
@@ -520,7 +634,7 @@ function bind() {
   $('#meAvatarX').onclick = () => confirm('Remover a sua foto?') && salvarFoto(null);
   $('#logout').onclick = async () => {
     await sb.auth.signOut({ scope: 'local' }); // só esta sessão (não derruba o mesmo login em outro sistema)
-    state.user = null; preencherLogin();
+    pararAlertas(); state.user = null; state.alertas = []; sinoAberto(false); preencherLogin();
     $('#main').hidden = true; $('#login').hidden = false;
   };
 
@@ -536,6 +650,31 @@ function bind() {
   };
   [$('#tbody'), $('#vinBody')].forEach(t => t.onclick = ev => { const b = ev.target.closest('[data-ea]'); if (b) acaoEmp(b.dataset.ea, b.dataset.e); });
   $('#reqBody').onclick = ev => { const b = ev.target.closest('[data-act]'); if (b) acao(b.dataset.act, b.dataset.p); };
+
+  // Redução de dias com justificativa obrigatória
+  $('#reduzForm').oninput = validarReducao;
+  $('#redCancelar').onclick = () => { $('#reduzForm').hidden = true; };
+  $('#reduzForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const f = ev.target;
+    if (!validarReducao()) return alert(`Informe a nova quantidade de dias (menor que a atual) e a justificativa da redução (mínimo de ${MIN_JUST} caracteres).`);
+    const x = pedidoPorId(+f.dataset.p), novo = +f.elements.dias.value;
+    if (!confirm(`${x ? x.e.nome + ': ' : ''}reduzir de ${f.dataset.atual} para ${novo} dias${x && x.f.status === 'pendente' ? ' e aprovar' : ''}?`)) return;
+    if (await run(sb.rpc('ferias_mudar_pedido', { p: +f.dataset.p, acao: 'reduzir', j: f.elements.just.value.trim(), p_dias: novo }))) f.hidden = true;
+  };
+
+  // Sino de alertas
+  $('#sino').onclick = () => sinoAberto($('#sinoPainel').hidden);
+  $('#sinoTodas').onclick = () => marcarLidas(null);
+  $('#sinoLista').onclick = ev => {
+    const ver = ev.target.closest('[data-al-ver]'), lida = ev.target.closest('[data-al-lida]');
+    if (ver) irParaSolicitacao(+ver.dataset.p, +ver.dataset.alVer);
+    else if (lida) marcarLidas([+lida.dataset.alLida]);
+  };
+  // composedPath() guarda o caminho do clique mesmo que o botão clicado já tenha saído da página (lista redesenhada)
+  document.addEventListener('click', ev => { if (!$('#sinoPainel').hidden && !ev.composedPath().includes($('.sino-wrap'))) sinoAberto(false); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') sinoAberto(false); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) carregarAlertas(); });
 
   // Novo pedido (Gerente/Master)
   $('#reqForm').onsubmit = async ev => {

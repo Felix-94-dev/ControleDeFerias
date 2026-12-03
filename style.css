@@ -171,6 +171,38 @@ tr.warn td { background: rgba(246, 197, 107, .35); }
 .hint { margin: 0; font-size: .85rem; opacity: .7; }
 .form .hint { flex: 1 1 100%; }
 
+/* ===== Sino de alertas ===== */
+.topbar { position: relative; z-index: 40; }
+.sino-wrap { position: relative; }
+.sino { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px;
+  border: 1px solid var(--line); border-radius: 50%; background: rgba(255, 255, 255, .6); color: var(--ink); cursor: pointer; padding: 0; }
+.sino:hover, .sino[aria-expanded="true"] { background: var(--accent); }
+.sino[hidden] { display: none; }
+.sino-n { position: absolute; top: -5px; right: -5px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; box-sizing: border-box;
+  background: #d93025; color: #fff; font-size: .72rem; font-weight: 700; line-height: 20px; text-align: center; }
+.sino-painel { position: absolute; top: calc(100% + 10px); right: -60px; z-index: 50; width: min(440px, 92vw); max-height: min(75vh, 560px);
+  display: flex; flex-direction: column; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 40px rgba(56, 56, 56, .25); }
+.sino-topo { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.sino-lista { overflow-y: auto; padding: 8px; display: grid; gap: 8px; }
+.al { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: .88rem; display: grid; gap: 4px; background: #fafafa; }
+.al.nova { background: #fff8e6; border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.al.al-recusada.nova { background: #fdecea; border-color: #e6a19b; box-shadow: inset 4px 0 0 #d93025; }
+.al header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.al time { font-size: .75rem; opacity: .6; white-space: nowrap; }
+.al .al-r { opacity: .65; }
+.al .al-dias { margin: 2px 0; padding: 6px 8px; border-radius: 8px; background: rgba(246, 197, 107, .3); }
+.al footer { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.al-vazio { padding: 18px 8px; text-align: center; }
+@media (max-width: 640px) { .sino-painel { position: fixed; left: 8px; right: 8px; top: 70px; width: auto; } }
+
+/* Redução de dias e destaque da linha aberta pelo sino */
+.form textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; width: 100%; box-sizing: border-box; }
+.form .grande { flex: 2 1 320px; }
+.form .err-msg { color: #b3261e; opacity: 1; min-height: 1.2em; }
+td small.reduzido { color: #8a5a00; opacity: 1; }
+tr.flash td { animation: piscar 2.5s ease-out; }
+@keyframes piscar { 0%, 60% { background: rgba(246, 197, 107, .7); } 100% { background: transparent; } }
+
 /* ===== Foto do usuário: círculo com a foto ou as iniciais ===== */
 .av { --av: 28px; display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden;
   width: var(--av); height: var(--av); border-radius: 50%; margin-right: 8px; vertical-align: middle;
