@@ -232,3 +232,22 @@ tr.flash td { animation: piscar 2.5s ease-out; }
 .ac-lista li small { display: block; opacity: .65; font-size: .8rem; }
 .ac-lista li.on { background: rgba(246, 197, 107, .4); }
 .ac-lista li.vazio { cursor: default; opacity: .6; }
+
+/* ===== Painel de análise (aba nova) ===== */
+.anaf { display: grid; gap: 4px; font-size: .85rem; }
+.anaf input[type=number] { width: 110px; }
+.kpi.estatico { cursor: default; }
+.ana-graf { display: grid; gap: 6px; }
+.ana-meses { display: flex; gap: 8px; align-items: flex-end; overflow-x: auto; padding: 4px 2px 2px; }
+.ana-meses .mes { display: grid; justify-items: center; gap: 3px; min-width: 44px; font-size: .78rem; }
+.ana-meses .col { display: flex; align-items: flex-end; width: 28px; height: 90px; background: rgba(255, 255, 255, .55);
+  border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.ana-meses .col i { display: block; width: 100%; background: var(--accent); }
+.ana-meses small { opacity: .75; }
+td small.sub { display: block; opacity: .7; font-size: .75rem; }
+.mudo { opacity: .6; }
+td .per { white-space: nowrap; margin-bottom: 3px; }
+.barra { display: flex; width: 90px; height: 8px; margin-top: 5px; background: rgba(0, 0, 0, .08); border-radius: 4px; overflow: hidden; }
+.barra i { display: block; height: 100%; }
+.barra i.prog { background: var(--accent); }
+.barra i.sobra { background: var(--orange); }

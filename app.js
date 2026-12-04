@@ -267,7 +267,7 @@ const KPIS = [
 
 /* ---------- 5. Renderização ---------- */
 function render() {
-  renderBanner(); renderKpis(); renderFilters(); renderTable(); renderRequests(); renderVinculos(); renderUsers();
+  renderBanner(); renderKpis(); renderFilters(); renderTable(); renderRequests(); renderVinculos(); renderUsers(); renderAnalise();
   $$('[data-panel]').forEach(s => s.hidden = s.id !== state.tab);
   $$('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
   $('#reqForm').hidden = !can('criar') || !paraSolicitar().length; // DP sem funcionário vinculado não tem o que solicitar
@@ -752,8 +752,174 @@ function bind() {
   };
 }
 
+/* ---------- 10. Painel de análise ---------- */
+// Visão para todos os perfis (o Gerente enxerga só a própria equipe, via team()). Só leitura: usa os dados já
+// carregados em state.db, sem nova consulta e sem mudar o banco. Pode ser baixada em Excel (.xlsx).
+const ana = { meses: 6, modo: 'com', setor: '' };
+// No painel o limite aparece sempre com a folga de 60 dias (real − 60), para todos os perfis, igual ao "Vence em X dias".
+const limiteAna = e => addDays(e.limite2, -FOLGA);
+const PED_ATIVOS = ['pendente', 'aprovada', 'confirmada']; // recusadas não contam
+
+// Soma meses mantendo o dia (31/01 + 1 mês = 28/02, e não 03/03)
+function addMeses(s, n) {
+  const d = parse(s), dia = d.getDate();
+  d.setDate(1); d.setMonth(d.getMonth() + n);
+  d.setDate(Math.min(dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  return iso(d);
+}
+const tempoDe = dias => dias < 31 ? `${dias} d` : dias < 365 ? `${Math.floor(dias / 30)} meses`
+  : `${Math.floor(dias / 365)} ${Math.floor(dias / 365) === 1 ? 'ano' : 'anos'}`;
+
+// Linhas do painel: [{ e, prog, dias, direito, completou, sobra }] já ordenadas por prioridade.
+// direito = 1 ano de casa; quem completou há mais tempo vem primeiro; empate pelo vencimento do 2º período.
+function analiseDados() {
+  const ini = hoje(), lim = addMeses(ini, ana.meses);
+  const base = team().filter(e => !ana.setor || e.setor === ana.setor).map(e => {
+    const prog = e.ferias.filter(f => PED_ATIVOS.includes(f.status) && f.inicio <= lim && fim(f) >= ini)
+      .sort((a, b) => a.inicio.localeCompare(b.inicio));
+    const direito = addMeses(e.admissao, 12);
+    return { e, prog, dias: prog.reduce((t, f) => t + f.dias, 0), direito, completou: direito <= ini, sobra: disponivel(e) };
+  }).sort((a, b) => a.direito.localeCompare(b.direito) || a.e.limite2.localeCompare(b.e.limite2) || a.e.nome.localeCompare(b.e.nome));
+  const linhas = base.filter(x => ana.modo === 'todos' || (ana.modo === 'com' ? x.prog.length : !x.prog.length && x.sobra > 0));
+  // colaboradores em férias em cada mês da janela
+  const meses = [];
+  for (let m = parse(ini.slice(0, 8) + '01'); iso(m) <= lim; m.setMonth(m.getMonth() + 1)) {
+    const a = iso(m), b = iso(new Date(m.getFullYear(), m.getMonth() + 1, 0));
+    const quem = base.filter(x => x.prog.some(f => f.inicio <= b && fim(f) >= a));
+    meses.push({ a, rot: m.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }).replace('.', ''), n: quem.length });
+  }
+  const sobram = x => x.dias > 0 && x.dias < 30 && x.sobra > 0;
+  return { ini, lim, base, linhas, meses, sobram,
+    resumo: { total: base.length, com: base.filter(x => x.prog.length).length, dias: base.reduce((t, x) => t + x.dias, 0),
+      sobra: base.reduce((t, x) => t + x.sobra, 0), semProg: base.filter(x => !x.prog.length && x.sobra > 0).length } };
+}
+
+const periodosHtml = x => x.prog.length ? x.prog.map(f =>
+  `<div class="per">${fmt(f.inicio)} → ${fmt(fim(f))} <span class="tag ${REQ_LABEL[f.status][1]}">${REQ_LABEL[f.status][0]}</span></div>`).join('') : '<span class="mudo">Sem férias no período</span>';
+
+function renderAnalise() {
+  if (!state.user) return;
+  const sel = $('#anaSetor'), setores = [...new Set(team().map(e => e.setor))].sort();
+  if (sel.dataset.n !== String(setores.length)) { fillSelect(sel, setores, 'Todas as unidades'); sel.dataset.n = setores.length; }
+  const d = analiseDados(), r = d.resumo;
+  $('#anaPeriodo').textContent = `Período analisado: ${fmt(d.ini)} a ${fmt(d.lim)} (${ana.meses} ${ana.meses === 1 ? 'mês' : 'meses'}).`;
+  $('#anaKpis').innerHTML = [
+    ['users', 'Colaboradores analisados', r.total], ['sun', 'Com férias no período', r.com],
+    ['calendar-check', 'Dias de férias programados', r.dias], ['hourglass', 'Dias disponíveis (soma dos saldos)', r.sobra],
+    ['user-x', 'Sem férias e com saldo', r.semProg]].map(([i, t, n]) =>
+    `<div class="glass kpi estatico"><span><i data-lucide="${i}"></i>${t}</span><b>${n}</b></div>`).join('');
+  const max = Math.max(1, ...d.meses.map(m => m.n));
+  $('#anaGraf').innerHTML = d.meses.map(m =>
+    `<div class="mes" title="${m.n} colaborador(es) em férias em ${m.rot}"><b>${m.n}</b><span class="col"><i style="height:${Math.round(m.n / max * 100)}%"></i></span><small>${m.rot}</small></div>`).join('');
+  $('#anaBody').innerHTML = d.linhas.map((x, i) => {
+    const e = x.e, u = urgencia(e), esc2 = Math.max(30, x.dias + x.sobra);
+    const nota = d.sobram(x) ? `<span class="tag warn">Sobram ${x.sobra} d</span>`
+      : !x.prog.length && x.sobra > 0 ? '<span class="tag pend">Sem programação</span>' : '';
+    return `<tr><td>${i + 1}</td><td>${esc(e.nome)}<small class="sub">${esc(e.setor)} · ${esc(e.cargo || '')}</small></td>
+      <td>${x.completou ? `${fmt(x.direito)}<small class="sub">há ${tempoDe(diff(d.ini, x.direito))}</small>`
+        : `<span class="mudo">Em ${fmt(x.direito)}</span><small class="sub">ainda não completou</small>`}</td>
+      <td>${periodosHtml(x)}</td>
+      <td><b>${x.dias}</b> d<span class="barra" title="${x.dias} dias programados · ${x.sobra} disponíveis">
+        <i class="prog" style="width:${x.dias / esc2 * 100}%"></i><i class="sobra" style="width:${x.sobra / esc2 * 100}%"></i></span></td>
+      <td><b>${x.sobra}</b> d ${nota}</td>
+      <td>${fmt(limiteAna(e))} ${urgTag(u)}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="mudo">Nenhum colaborador neste filtro.</td></tr>';
+  window.lucide && lucide.createIcons();
+}
+
+function bindAnalise() {
+  $('#anaMeses').oninput = ev => { const n = parseInt(ev.target.value, 10); if (n >= 1 && n <= 36) { ana.meses = n; renderAnalise(); } };
+  $('#anaModo').onchange = ev => { ana.modo = ev.target.value; renderAnalise(); };
+  $('#anaSetor').onchange = ev => { ana.setor = ev.target.value; renderAnalise(); };
+  $('#anaExport').onclick = exportarAnalise;
+}
+
+/* ---- Exportação em Excel (.xlsx) sem biblioteca: planilha XML + ZIP sem compressão ---- */
+const xmlEsc = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const colXlsx = n => { let s = ''; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s += String.fromCharCode(65 + (n - 1) % 26); return s; };
+const serialData = s => { const [a, m, d] = s.split('-').map(Number); return Date.UTC(a, m - 1, d) / DAY + 25569; };
+
+// celula: texto | número | { d: 'AAAA-MM-DD' } (data de verdade). estilos: 1 = cabeçalho, 2 = data, 3 = título
+function folhaXml({ linhas, larguras, congelar, filtro }) {
+  const cel = (c, r, k, estilo) => {
+    const ref = colXlsx(k) + (r + 1);
+    if (c === null || c === undefined || c === '') return '';
+    if (c && c.d) return `<c r="${ref}" s="2"><v>${serialData(c.d)}</v></c>`;
+    if (typeof c === 'number') return `<c r="${ref}"${estilo ? ` s="${estilo}"` : ''}><v>${c}</v></c>`;
+    return `<c r="${ref}"${estilo ? ` s="${estilo}"` : ''} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(c)}</t></is></c>`;
+  };
+  const rows = linhas.map((l, r) => {
+    const estilo = l.estilo || 0;
+    return `<row r="${r + 1}">${(l.c || l).map((c, k) => cel(c, r, k, estilo)).join('')}</row>`;
+  }).join('');
+  const ult = colXlsx(Math.max(...linhas.map(l => (l.c || l).length)) - 1) + linhas.length;
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + `<sheetViews><sheetView workbookViewId="0">${congelar ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ''}</sheetView></sheetViews>`
+    + `<cols>${larguras.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`
+    + `<sheetData>${rows}</sheetData>${filtro ? `<autoFilter ref="A1:${ult}"/>` : ''}</worksheet>`;
+}
+
+function zipSemCompressao(arqs) {
+  const enc = new TextEncoder(), tab = [];
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tab[n] = c >>> 0; }
+  const crc = b => { let c = -1; for (let i = 0; i < b.length; i++) c = tab[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+  const locais = [], centrais = []; let pos = 0;
+  arqs.forEach(({ nome, texto }) => {
+    const n = enc.encode(nome), dados = enc.encode(texto), c = crc(dados);
+    const lh = new DataView(new ArrayBuffer(30)), ch = new DataView(new ArrayBuffer(46));
+    [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, 0, 2], [12, 33, 2], [14, c, 4], [18, dados.length, 4], [22, dados.length, 4], [26, n.length, 2], [28, 0, 2]]
+      .forEach(([o, v, t]) => t === 4 ? lh.setUint32(o, v, true) : lh.setUint16(o, v, true));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, 0, 2], [14, 33, 2], [16, c, 4], [20, dados.length, 4], [24, dados.length, 4],
+      [28, n.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, pos, 4]]
+      .forEach(([o, v, t]) => t === 4 ? ch.setUint32(o, v, true) : ch.setUint16(o, v, true));
+    locais.push(new Uint8Array(lh.buffer), n, dados); centrais.push(new Uint8Array(ch.buffer), n);
+    pos += 30 + n.length + dados.length;
+  });
+  const tamC = centrais.reduce((t, p) => t + p.length, 0), fim = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, arqs.length, 2], [10, arqs.length, 2], [12, tamC, 4], [16, pos, 4], [20, 0, 2]]
+    .forEach(([o, v, t]) => t === 4 ? fim.setUint32(o, v, true) : fim.setUint16(o, v, true));
+  return new Blob([...locais, ...centrais, new Uint8Array(fim.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+function xlsxBlob(folhas) {
+  const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', NS = 'http://schemas.openxmlformats.org/';
+  const nomes = folhas.map(f => f.nome);
+  return zipSemCompressao([
+    { nome: '[Content_Types].xml', texto: `${X}<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${folhas.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` },
+    { nome: '_rels/.rels', texto: `${X}<Relationships xmlns="${NS}package/2006/relationships"><Relationship Id="rId1" Type="${NS}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { nome: 'xl/workbook.xml', texto: `${X}<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${NS}officeDocument/2006/relationships"><sheets>${nomes.map((n, i) => `<sheet name="${xmlEsc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${folhas.some(f => f.filtro) ? `<definedNames>${folhas.map((f, i) => f.filtro ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xmlEsc(f.nome)}'!$A$1:$${colXlsx((f.linhas[0].c || f.linhas[0]).length - 1)}$${f.linhas.length}</definedName>` : '').join('')}</definedNames>` : ''}</workbook>` },
+    { nome: 'xl/_rels/workbook.xml.rels', texto: `${X}<Relationships xmlns="${NS}package/2006/relationships">${folhas.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${NS}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${folhas.length + 1}" Type="${NS}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { nome: 'xl/styles.xml', texto: `${X}<styleSheet xmlns="${NS}spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF6C56B"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>` },
+    ...folhas.map((f, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, texto: folhaXml(f) })),
+  ]);
+}
+
+function exportarAnalise() {
+  const d = analiseDados(), r = d.resumo, modos = { com: 'Com férias no período', sem: 'Sem férias no período (com saldo)', todos: 'Todos' };
+  const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Completou 1 ano em', 'Já completou 1 ano?',
+    'Limite 2º período', 'Saldo atual (dias)', 'Dias programados no período', 'Períodos programados', 'Situação dos pedidos', 'Disponível após as férias (dias)', 'Observação'] };
+  const dados = d.linhas.map((x, i) => [i + 1, x.e.codigo, x.e.nome, x.e.cargo || '', x.e.setor, mgr(x.e.gerente_id), { d: x.e.admissao }, { d: x.direito },
+    x.completou ? 'Sim' : 'Não', { d: limiteAna(x.e) }, x.e.saldo, x.dias,
+    x.prog.map(f => `${fmt(f.inicio)} a ${fmt(fim(f))} (${f.dias} d)`).join(' | ') || 'Sem férias no período',
+    x.prog.map(f => REQ_LABEL[f.status][0]).join(' | '), x.sobra,
+    d.sobram(x) ? `Sobram ${x.sobra} dias` : !x.prog.length && x.sobra > 0 ? 'Sem programação' : '']);
+  const resumo = [{ estilo: 3, c: ['Painel de análise de férias'] }, [],
+    ['Gerado em', { d: hoje() }], ['Período analisado', `${fmt(d.ini)} a ${fmt(d.lim)} (${ana.meses} meses)`],
+    ['Exibição', modos[ana.modo]], ['Unidade', ana.setor || 'Todas'], ['Perfil', state.user.perfil], [],
+    { estilo: 3, c: ['Totais (todos da unidade filtrada)'] },
+    ['Colaboradores analisados', r.total], ['Com férias no período', r.com], ['Dias de férias programados', r.dias],
+    ['Dias disponíveis (soma dos saldos)', r.sobra], ['Sem férias e com saldo', r.semProg], [],
+    { estilo: 3, c: ['Colaboradores em férias por mês'] }, ...d.meses.map(m => [m.rot, m.n])];
+  const blob = xlsxBlob([
+    { nome: 'Análise', linhas: [cab, ...dados], larguras: [11, 9, 30, 22, 14, 22, 12, 16, 12, 14, 12, 14, 42, 30, 16, 20], congelar: true, filtro: true },
+    { nome: 'Resumo', linhas: resumo, larguras: [38, 34] }]);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `analise-ferias-${hoje()}.xlsx`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+
 /* ---------- 9. Início: sempre abre na tela de login ---------- */
 (async () => {
-  bind(); preencherLogin(); applyLogo();
+  bind(); bindAnalise(); preencherLogin(); applyLogo();
   window.lucide && lucide.createIcons();
 })();

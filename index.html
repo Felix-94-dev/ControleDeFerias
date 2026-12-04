@@ -75,6 +75,7 @@
       <button data-tab="geral"><i data-lucide="layout-dashboard"></i> Visão Geral</button>
       <button data-tab="solic"><i data-lucide="clipboard-check"></i> Solicitações e Aprovações</button>
       <button data-tab="cad" id="tabCad"><i data-lucide="link"></i> Vínculos</button>
+      <button data-tab="ana" id="tabAna"><i data-lucide="chart-no-axes-column"></i> Painel de Análise</button>
       <button data-tab="usr" id="tabUsr"><i data-lucide="shield-check"></i> Usuários do Sistema</button>
     </nav>
 
@@ -184,6 +185,33 @@
         <table>
           <thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Setor</th><th>Unidades</th><th>Situação</th><th>Ações</th></tr></thead>
           <tbody id="usrBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Aba 5: painel de análise (todos os perfis; o Gerente vê só a própria equipe) -->
+    <section id="ana" class="panel glass" data-panel hidden>
+      <div class="toolbar">
+        <label class="anaf">Próximos (meses)
+          <input id="anaMeses" type="number" min="1" max="36" step="1" value="6" inputmode="numeric" list="anaMesesLista"></label>
+        <datalist id="anaMesesLista"><option value="1"><option value="2"><option value="3"><option value="6"><option value="9"><option value="12"><option value="18"><option value="24"></datalist>
+        <label class="anaf">Mostrar
+          <select id="anaModo">
+            <option value="com">Com férias no período</option>
+            <option value="sem">Sem férias no período (com saldo)</option>
+            <option value="todos">Todos</option>
+          </select></label>
+        <label class="anaf">Unidade <select id="anaSetor"></select></label>
+        <button class="btn accent" id="anaExport" type="button"><i data-lucide="file-spreadsheet"></i> Baixar Excel (.xlsx)</button>
+      </div>
+      <p class="hint" id="anaPeriodo"></p>
+      <div id="anaKpis" class="kpis"></div>
+      <div class="ana-graf"><strong>Colaboradores em férias por mês</strong><div id="anaGraf" class="ana-meses"></div></div>
+      <p class="hint">Prioridade: quem completou 1 ano de casa há mais tempo aparece primeiro (desempate pelo vencimento do 2º período). “Disponível após” é o saldo que sobra depois das férias já aprovadas e das pendentes.</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>#</th><th>Colaborador</th><th>Completou 1 ano</th><th>Férias no período</th><th>Dias</th><th>Disponível após</th><th>Limite 2º período</th></tr></thead>
+          <tbody id="anaBody"></tbody>
         </table>
       </div>
     </section>

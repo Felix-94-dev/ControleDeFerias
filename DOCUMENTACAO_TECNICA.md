@@ -11,6 +11,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [7. Estrutura de dados](#7-estrutura-de-dados)
 - [8. Segurança](#8-segurança)
 - [9. Limitações conhecidas](#9-limitações-conhecidas)
+- [10. Painel de Análise](#10-painel-de-análise)
 
 ---
 
@@ -380,3 +381,47 @@ Projetos novos do Supabase não liberam tabelas criadas pelo SQL Editor para a A
 - O saldo é um número mantido manualmente (e pelas aprovações); o sistema não calcula períodos aquisitivos a partir da admissão. A data limite do 2º período é informada no vínculo.
 - O "Descontar do saldo atual" do lançamento direto depende do operador saber se o saldo informado já considerava aquelas férias.
 - Depende da tabela `funcionarios` do RH: se o nome das colunas mudar, a função `ferias_colaboradores()` precisa ser ajustada.
+
+---
+
+## 10. Painel de Análise
+
+Aba **Painel de Análise**, disponível para todos os perfis (Gerente, RH, DP e Master). É uma visão **somente leitura**: usa os dados que o sistema já carrega (`state.db`), sem nova consulta, sem tabela nova e **sem migração de banco**. Quem já tem a regra de visibilidade (`team()`) continua com ela: o Gerente vê só a própria equipe e o DP só as unidades dele.
+
+### Filtros
+
+| Filtro | Descrição |
+|---|---|
+| Próximos (meses) | Janela de análise a partir de hoje: 1 a 36 meses (padrão 6). Aceita qualquer número, não só os sugeridos. |
+| Mostrar | **Com férias no período** (padrão), **Sem férias no período (com saldo)** ou **Todos**. |
+| Unidade | Restringe a análise a uma unidade (a lista só traz as unidades que o usuário enxerga). |
+
+Contam como férias no período os pedidos **pendentes, aprovados e confirmados** que se sobrepõem à janela (pedidos recusados não contam).
+
+### O que o painel mostra
+
+- **Cartões:** colaboradores analisados, com férias no período, dias de férias programados, soma dos dias disponíveis e quem está sem férias e com saldo. Os cartões consideram a unidade filtrada, independentemente do filtro "Mostrar".
+- **Gráfico por mês:** quantos colaboradores têm férias em cada mês da janela (barras em CSS, sem biblioteca).
+- **Tabela por prioridade**, com: posição, colaborador (unidade e cargo), data em que completou 1 ano de casa, períodos de férias e situação do pedido, dias programados (com barra: programado × disponível), dias disponíveis após as férias e limite do 2º período.
+
+### Regras
+
+- **Prioridade:** quem completou 1 ano de casa (admissão + 12 meses) há mais tempo fica acima. Empate: vencimento do 2º período mais próximo e, depois, nome. Quem ainda não completou 1 ano aparece abaixo, com a data em que completará.
+- **Dias disponíveis após:** é `disponivel(e)`, o saldo menos os pedidos ainda pendentes. Férias aprovadas ou confirmadas já foram descontadas do saldo.
+- **Alerta "Sobram N d":** aparece quando o colaborador tem férias no período com **menos de 30 dias** e ainda sobram dias disponíveis. "Sem programação" aparece para quem não tem férias no período e tem saldo.
+- **Limite do 2º período:** no painel e no Excel aparece sempre com a folga de 60 dias (data real − 60), para todos os perfis (`limiteAna`), coerente com o "Vence em X dias". As demais telas continuam como antes (`limiteExibido`).
+
+### Exportação em Excel (.xlsx)
+
+O botão **Baixar Excel (.xlsx)** gera o arquivo `analise-ferias-AAAA-MM-DD.xlsx` no navegador, **sem biblioteca externa** (planilha XML dentro de um ZIP sem compressão, montado em `xlsxBlob`/`zipSemCompressao`). Respeita os filtros da tela e tem duas planilhas:
+
+- **Análise:** uma linha por colaborador na ordem de prioridade, com cabeçalho fixo e filtro automático. As datas são datas de verdade (ordenam e filtram no Excel). Colunas: prioridade, código, colaborador, cargo, unidade, responsável, admissão, data de 1 ano, já completou, limite do 2º período, saldo atual, dias programados, períodos, situação dos pedidos, disponível após e observação.
+- **Resumo:** filtros usados, perfil de quem gerou, totais e colaboradores em férias por mês.
+
+### Onde está no código
+
+| Arquivo | Acréscimo |
+|---|---|
+| `index.html` | Botão da aba (`#tabAna`) e `<section id="ana">` |
+| `app.js` | Seção **10. Painel de análise**: `analiseDados`, `renderAnalise`, `bindAnalise`, `exportarAnalise`, `xlsxBlob`, `zipSemCompressao`. `render()` chama `renderAnalise()` e a inicialização chama `bindAnalise()` |
+| `style.css` | Bloco "Painel de análise" no final do arquivo |
