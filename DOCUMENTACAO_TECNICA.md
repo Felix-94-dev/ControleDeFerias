@@ -12,6 +12,8 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [8. Segurança](#8-segurança)
 - [9. Limitações conhecidas](#9-limitações-conhecidas)
 - [10. Painel de Análise](#10-painel-de-análise)
+- [11. Período aquisitivo e trava do DP](#11-período-aquisitivo-e-trava-do-dp)
+- [12. Último período quitado e limite calculado](#12-último-período-quitado-e-limite-calculado)
 
 ---
 
@@ -425,3 +427,41 @@ O botão **Baixar Excel (.xlsx)** gera o arquivo `analise-ferias-AAAA-MM-DD.xlsx
 | `index.html` | Botão da aba (`#tabAna`) e `<section id="ana">` |
 | `app.js` | Seção **10. Painel de análise**: `analiseDados`, `renderAnalise`, `bindAnalise`, `exportarAnalise`, `xlsxBlob`, `zipSemCompressao`. `render()` chama `renderAnalise()` e a inicialização chama `bindAnalise()` |
 | `style.css` | Bloco "Painel de análise" no final do arquivo |
+
+---
+
+## 11. Período aquisitivo e trava do DP
+
+Requer `migracao_periodo.sql` (migração 4). Sem ela o sistema funciona como antes e o campo novo fica oculto.
+
+### Período aquisitivo (ano de referência)
+
+Cada pedido guarda o período aquisitivo a que se refere, mesmo que as férias sejam tiradas depois. Exemplo: o direito existe desde 01/07/2026, as férias começam em 01/01/2027 e são referentes a **2025/2026**.
+
+- **Cálculo:** os períodos começam na admissão e se repetem a cada 12 meses (admissão + n anos). O rótulo mostra os anos de início e fim (`2025/2026`; se o período começa em 1º de janeiro, só o ano).
+- **Banco:** coluna `ferias_pedidos.periodo_inicio` (data em que o período começou). Pedido que chega sem período recebe o **último período completo na data de início das férias** (gatilho `ferias_trg_periodo`), no mínimo o 1º. Pedidos antigos foram preenchidos do mesmo jeito pela migração.
+- **Telas:** os formulários de solicitação e de lançamento direto têm o campo **Período aquisitivo**, com o último completo já selecionado (muda junto com a data de início, a menos que o usuário escolha outro). A aba Solicitações mostra "Ref. 2025/2026" sob o nome, e o mesmo aparece no painel de análise, no Excel e nos alertas do sino.
+- **Tolerância:** `state.refOk` é detectado por uma consulta de teste à coluna; sem a migração o campo some e nada quebra.
+
+### O DP não decide as próprias solicitações
+
+O DP não aprova, recusa, reduz dias nem dá baixa nos pedidos dos funcionários **vinculados a ele**, e também não faz lançamento direto para eles. Isso fica com o RH ou o Master. A regra está em `ferias_mudar_pedido` e `ferias_lancar` (o banco recusa mesmo se alguém contornar a tela); na tela os botões somem e aparece "Decisão do RH ou Master". Nos pedidos de funcionários de gerentes das unidades dele, o DP continua decidindo normalmente. Os alertas de nova solicitação do DP vão para RH e Master.
+
+**Visão Geral:** a coluna **Ano aquisitivo** mostra o período das próximas férias programadas (ou em andamento); sem programação, mostra o último período completo (`anoAquisitivoHtml`). O seletor dos formulários mostra só o ano (ex.: `2025/2026`), sem as datas.
+A coluna **Ano aquisitivo** também está no painel de análise, no Excel e no CSV da Visão Geral (mesma regra).
+
+---
+
+## 12. Último período quitado e limite calculado
+
+Requer `migracao_quitado.sql` (migração 5). Sem ela, o "Limite 2º período" continua digitado à mão.
+
+**Ideia:** o responsável informa **uma vez** o último período aquisitivo já quitado do colaborador (aba Vínculos, campo **Último período quitado**, ex.: 2023/2024). Daí em diante o sistema calcula e avança sozinho.
+
+- **Limite calculado:** limite = fim do próximo período aquisitivo + 12 meses. Ex.: quitado 2023/2024 (início 01/07/2023) → próximo 2024/2025, que termina em 30/06/2025 → limite **30/06/2026**. No banco, `quitado_ate + 36 meses − 1 dia` (gatilho `ferias_trg_limite`, que vale mesmo se alguém tentar digitar outra data). Na tela, o campo do limite fica só leitura e mostra o valor calculado.
+- **Avanço automático:** quando um pedido vira **confirmado** (baixa do DP/Master ou lançamento direto), o período do pedido passa a ser o último quitado, se for mais novo que o atual (`greatest`, nunca volta). O limite avança junto. O gatilho é `ferias_trg_quitar`. Aprovar não quita; só a baixa ou o lançamento.
+- **Como inicializar:** pelo campo no vínculo, ou lançando a última férias do colaborador (lançamento direto) com o período correto.
+- **Padrões da tela:** o campo **Período aquisitivo** do pedido oferece só os períodos ainda não quitados, com o mais antigo (o próximo a quitar) selecionado. A coluna **Ano aquisitivo** da Visão Geral mostra o próximo a quitar quando não há férias programadas. A aba Vínculos mostra "calculado · quitado até 2023/2024" sob o limite.
+- **Quem não foi inicializado** continua com o limite digitado, como antes. A migração não preenche nada nos colaboradores já cadastrados.
+- **Limitações:** o avanço acontece na baixa, mesmo que as férias sejam fracionadas ou só parte dos 30 dias. Excluir um pedido confirmado (Master) não desfaz o período quitado: corrija no vínculo.
+- **Tolerância:** `state.quitOk` é detectado pela consulta a `ferias_vinculos.quitado_ate`; sem a migração o campo e a explicação ficam ocultos.

@@ -18,8 +18,10 @@ const REQ_LABEL = { pendente: ['Aguardando Aprovação', 'pend'], aprovada: ['Ag
   confirmada: ['Férias Agendadas', 'agendada'], recusada: ['Recusada', 'no'] };
 
 // uu = unidades de cada usuário DP/Gerente ({usuario_id, unidade}); uuOk = migracao_unidades.sql já foi aplicada no banco
+// quitOk = migracao_quitado.sql já foi aplicada (último período quitado e limite calculado)
+// refOk = migracao_periodo.sql já foi aplicada (período aquisitivo nos pedidos)
 // alertas = sino (ferias_alertas do usuário logado); alertasOk = migracao_alertas.sql já foi aplicada no banco
-const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false, alertas: [], alertasOk: false };
+const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false, alertas: [], alertasOk: false, refOk: false, quitOk: false };
 
 // Permissões por ação (perfis autorizados). 'master' = logo, usuários e exclusões.
 // A regra real fica no banco (RLS e funções); aqui só decide o que a tela mostra.
@@ -79,21 +81,26 @@ const fim = f => addDays(f.inicio, f.dias - 1);                 // último dia d
 /* ---------- 3. Dados (Supabase) ---------- */
 // Funcionários do RH (já com vínculo), pedidos e usuários; o banco filtra por perfil.
 async function carregar() {
-  const [c, p, u, uu, al] = await Promise.all([
+  const [c, p, u, uu, al, rf, qt] = await Promise.all([
     sb.rpc('ferias_colaboradores'),
     sb.from('ferias_pedidos').select('*'),
     sb.from('ferias_perfis').select('*').order('nome'),
     sb.from('ferias_usuario_unidades').select('*'),
     sb.from('ferias_alertas').select('*').order('criado_em', { ascending: false }).limit(50),
+    sb.from('ferias_pedidos').select('periodo_inicio').limit(1), // sonda: a coluna só existe depois da migração 4
+    sb.from('ferias_vinculos').select('id,quitado_ate'), // só existe depois da migração 5
   ]);
   const err = c.error || p.error || u.error;
   if (err) return alert(err.message);
   // tolerante: se uma migração ainda não rodou, o sistema segue funcionando sem essa parte
   state.uuOk = !uu.error; state.uu = uu.error ? [] : uu.data;
+  state.refOk = !rf.error;
+  state.quitOk = !qt.error;
+  const quit = new Map((qt.error ? [] : qt.data).map(x => [x.id, x.quitado_ate]));
   state.alertasOk = !al.error; state.alertas = al.error ? [] : al.data;
   // traduz as colunas do RH para os nomes usados na tela (unidade = setor, função = cargo)
   state.db = c.data.map(r => ({ id: r.vinculo_id, codigo: r.codigo, nome: r.nome, cargo: r.funcao, setor: r.unidade,
-    gerente_id: r.gerente_id, admissao: r.admissao, limite2: r.limite2, saldo: r.saldo,
+    gerente_id: r.gerente_id, admissao: r.admissao, limite2: r.limite2, saldo: r.saldo, quitado_ate: quit.get(r.vinculo_id) || null,
     ferias: p.data.filter(f => f.vinculo_id === r.vinculo_id) }));
   state.users = u.data;
 }
@@ -121,7 +128,7 @@ const pararAlertas = () => clearInterval(timerAlertas);
 const diasTxt = n => `${n} ${n === 1 ? 'dia' : 'dias'}`;
 function alertaHtml(a) {
   const d = a.dados || {}, linha = (r, v) => v ? `<div><span class="al-r">${r}</span> ${v}</div>` : '';
-  const periodo = d.inicio ? `${fmt(d.inicio)} a ${fmt(addDays(d.inicio, d.dias - 1))} (${diasTxt(d.dias)}${d.abono ? ' + abono' : ''})` : '';
+  const periodo = d.inicio ? `${fmt(d.inicio)} a ${fmt(addDays(d.inicio, d.dias - 1))} (${diasTxt(d.dias)}${d.abono ? ' + abono' : ''})${d.periodo_inicio ? ' · ref. ' + rotuloPeriodo(d.periodo_inicio) : ''}` : '';
   const quem = d.por ? `${esc(d.por)} (${esc(d.por_perfil)})` : '';
   const func = `${esc(d.funcionario)}${d.unidade ? ' · ' + esc(d.unidade) : ''}`;
   let titulo, corpo;
@@ -272,7 +279,7 @@ function render() {
   $$('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
   $('#reqForm').hidden = !can('criar') || !paraSolicitar().length; // DP sem funcionário vinculado não tem o que solicitar
   $('#lancForm').hidden = !can('lancar');
-  aplicarRegraData(); renderFoto(); renderSino();
+  aplicarRegraData(); renderPeriodos(); renderFoto(); renderSino();
   window.lucide && lucide.createIcons();
 }
 
@@ -305,7 +312,7 @@ function renderFilters() {
   $('#kpiChip').hidden = !k;
   if (k) $('#kpiChip').innerHTML = `Filtro: ${k[1]} ✕`;
   const opt = e => `<option value="${e.id}">${esc(e.nome)} — saldo livre ${disponivel(e)} d</option>`;
-  $('#lancForm [name=emp]').innerHTML = team().map(opt).join('');
+  $('#lancForm [name=emp]').innerHTML = team().filter(e => state.user.perfil !== 'DP' || e.gerente_id !== state.user.id).map(opt).join('');
   $('#reqForm [name=emp]').innerHTML = paraSolicitar().map(opt).join('');
 }
 // Quem pode ter férias solicitadas por este usuário: o DP só pede para os funcionários vinculados a ele.
@@ -324,17 +331,32 @@ const acoesEmp = e => [
   can('saldo') ? btn(`data-ea="saldo" data-e="${esc(key(e))}"`, 'Saldo', 'ghost') : '',
   can('master') ? btn(`data-ea="del" data-e="${esc(key(e))}"`, 'Remover vínculo', 'red') : ''].join(' ');
 
+// Ano aquisitivo na Visão Geral: o das próximas férias programadas (ou em andamento); sem programação,
+// o último período completo, que é o que o colaborador já pode tirar.
+function anoAquisitivoDe(e) {
+  const h = hoje(), f = e.ferias.filter(x => PED_ATIVOS.includes(x.status) && fim(x) >= h).sort((a, b) => a.inicio.localeCompare(b.inicio))[0];
+  const ps = periodosDe(e, f ? f.inicio : h), p = ps[ps.length - 1];
+  if (!f && e.quitado_ate) { // período quitado informado: o ano atual é o próximo a quitar
+    const ini = addMeses(e.quitado_ate, 12);
+    return { rot: rotuloPeriodo(ini), nota: addMeses(ini, 12) <= h ? 'já completo' : 'em curso' };
+  }
+  return f ? { rot: rotuloPeriodo(f.periodo_inicio || p.ini), nota: 'férias programadas' }
+    : { rot: rotuloPeriodo(p.ini), nota: p.completo ? 'já completo' : 'em curso' };
+}
+const anoAquisitivoHtml = e => { const a = anoAquisitivoDe(e); return `<b>${a.rot}</b><small class="sub">${a.nota}</small>`; };
+
 function renderTable() {
   const extra = state.user.perfil !== 'Gerente'; // colunas extras (código e ações) fora do perfil Gerente
-  $('#thead').innerHTML = `<tr>${extra ? '<th>Cód.</th>' : ''}<th>Colaborador</th><th>Unidade</th><th>Responsável</th><th>Status</th><th>Limite 2º período</th><th>Saldo</th>${extra ? '<th>Ações</th>' : ''}</tr>`;
+  $('#thead').innerHTML = `<tr>${extra ? '<th>Cód.</th>' : ''}<th>Colaborador</th><th>Unidade</th><th>Responsável</th><th>Status</th><th>Ano aquisitivo</th><th>Limite 2º período</th><th>Saldo</th>${extra ? '<th>Ações</th>' : ''}</tr>`;
   const rows = filtered().sort((a, b) => ((urgencia(a) || {}).dias ?? 1e9) - ((urgencia(b) || {}).dias ?? 1e9));
   $('#tbody').innerHTML = rows.map(e => {
     const u = urgencia(e), s = statusOf(e);
     return `<tr class="${u ? u.nivel : ''}">${extra ? `<td>${e.codigo}</td>` : ''}
       <td>${esc(e.nome)}<small>${esc(e.cargo)}</small></td><td>${esc(e.setor)}</td><td>${respHtml(e.gerente_id)}</td>
       <td><span class="tag s-${STATUS_CLS[STATUS.indexOf(s)]}">${s}</span>${podeSair(e) && !u ? ' <span class="tag info">Já pode sair de férias</span>' : ''}</td>
+      <td>${anoAquisitivoHtml(e)}</td>
       <td>${fmt(limiteExibido(e))} ${urgTag(u)}</td><td>${e.saldo} d</td>${extra ? `<td>${acoesEmp(e)}</td>` : ''}</tr>`;
-  }).join('') || `<tr><td class="empty" colspan="8">Nenhum colaborador encontrado.</td></tr>`;
+  }).join('') || `<tr><td class="empty" colspan="9">Nenhum colaborador encontrado.</td></tr>`;
 }
 
 function renderRequests() {
@@ -344,15 +366,18 @@ function renderRequests() {
   $('#reqBody').innerHTML = reqs.map(({ e, f }) => {
     const [label, cls] = REQ_LABEL[f.status];
     const b = (a, txt, c) => btn(`data-act="${a}" data-p="${f.id}"`, txt, c);
+    // O DP não decide as solicitações dos funcionários vinculados a ele (o banco também recusa): ficam com RH/Master.
+    const propria = p === 'DP' && e.gerente_id === state.user.id, decide = can('aprovar') && !propria;
     const acoes = [
-      f.status === 'pendente' && can('aprovar') ? b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
-      f.status === 'aprovada' && can('baixa') ? b('fim', 'Confirmar baixa', 'accent') : '',
+      f.status === 'pendente' && decide ? b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
+      f.status === 'aprovada' && can('baixa') && !propria ? b('fim', 'Confirmar baixa', 'accent') : '',
       // RH, DP e Master podem reduzir os dias (faltas não justificadas), com justificativa obrigatória
-      can('aprovar') && f.status !== 'recusada' && f.dias > 1 ? b('red', 'Reduzir dias', 'ghost') : '',
+      decide && f.status !== 'recusada' && f.dias > 1 ? b('red', 'Reduzir dias', 'ghost') : '',
+      propria && ['pendente', 'aprovada'].includes(f.status) ? '<small class="sub">Decisão do RH ou Master</small>' : '',
       can('master') ? b('del', 'Excluir', 'red') : ''].join(' ');
     const reduzido = f.dias_original && f.dias_original !== f.dias
       ? `<small class="reduzido">Reduzido de ${f.dias_original} para ${f.dias} dias — ${esc(f.reducao_justificativa || '')}</small>` : '';
-    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
+    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}${f.periodo_inicio ? `<small class="sub">Ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
       <td>${f.dias}${f.abono ? ' + 10 (abono)' : ''}${reduzido}</td><td><span class="tag s-${cls}">${label}</span></td>
       <td>${esc(f.justificativa || '—')}</td><td>${acoes}</td></tr>`;
   }).join('') || `<tr><td class="empty" colspan="7">Nenhuma solicitação.</td></tr>`;
@@ -363,7 +388,7 @@ function renderVinculos() {
   $('#vinBody').innerHTML = [...state.db].sort((a, b) => !!a.id - !!b.id || a.nome.localeCompare(b.nome)).map(e =>
     `<tr class="${e.id ? '' : 'warn'}"><td>${esc(e.codigo)}</td><td>${esc(e.nome)}<small>${esc(e.cargo)}</small></td><td>${esc(e.setor)}</td>
      <td>${e.id ? respHtml(e.gerente_id) : '<span class="tag warn">Sem vínculo</span>'}</td>
-     <td>${e.id ? fmt(e.admissao) : '—'}</td><td>${e.id ? fmt(e.limite2) : '—'}</td>
+     <td>${e.id ? fmt(e.admissao) : '—'}</td><td>${e.id ? fmt(e.limite2) + (e.quitado_ate ? `<small class="sub">calculado · quitado até ${rotuloPeriodo(e.quitado_ate)}</small>` : '') : '—'}</td>
      <td>${can('vincular') ? btn(`data-ea="edit" data-e="${esc(key(e))}"`, e.id ? 'Editar vínculo' : 'Vincular', e.id ? 'ghost' : 'accent') : ''}</td></tr>`).join('')
     || `<tr><td class="empty" colspan="7">Nenhum funcionário ativo no RH.</td></tr>`;
 }
@@ -468,6 +493,7 @@ function preencherVinculo(e) {
   renderGerentes(e.gerente_id || ''); // só responsáveis que atendem a unidade deste funcionário
   ['gerente_id', 'admissao', 'limite2'].forEach(n => f[n].value = e[n] || '');
   f.saldo.value = e.saldo ?? 30;
+  renderQuitado(e.quitado_ate || '');
   $('#vinNome').value = `${e.nome} — cód. ${e.codigo} · ${e.setor}`;
 }
 
@@ -551,8 +577,8 @@ function bindAutocomplete() {
 }
 
 function exportCsv() {
-  const linhas = [['Código', 'Nome', 'Cargo', 'Setor', 'Gerente', 'Status', 'Limite 2º período', 'Saldo (dias)']]
-    .concat(filtered().map(e => [e.codigo, e.nome, e.cargo, e.setor, mgr(e.gerente_id), statusOf(e), fmt(limiteExibido(e)), e.saldo]));
+  const linhas = [['Código', 'Nome', 'Cargo', 'Setor', 'Gerente', 'Status', 'Ano aquisitivo', 'Limite 2º período', 'Saldo (dias)']]
+    .concat(filtered().map(e => [e.codigo, e.nome, e.cargo, e.setor, mgr(e.gerente_id), statusOf(e), anoAquisitivoDe(e).rot, fmt(limiteExibido(e)), e.saldo]));
   const csv = '\ufeff' + linhas.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -687,6 +713,7 @@ function bind() {
         return alert(`Data não permitida.\n\nHoje é ${fmt(hoje())}: o gerente só pode solicitar férias a partir de ${fmt(min)}.\n\n`
           + 'Regra: até o dia 15 libera o mês seguinte; a partir do dia 16, somente do 2º mês seguinte em diante.');
     }
+    if (state.refOk && fd.get('periodo')) f.periodo_inicio = fd.get('periodo'); // ano de referência (período aquisitivo)
     if (f.inicio < hoje()) return alert('A data de início não pode estar no passado.');
     if (custo(f) > disponivel(e)) return alert(`Saldo livre insuficiente (${disponivel(e)} dias).`);
     if (await run(sb.from('ferias_pedidos').insert(f))) ev.target.reset();
@@ -697,7 +724,8 @@ function bind() {
     ev.preventDefault();
     const fd = new FormData(ev.target);
     if (await run(sb.rpc('ferias_lancar', { p_vinculo: +fd.get('emp'), p_inicio: fd.get('inicio'), p_dias: +fd.get('dias'),
-        p_abono: fd.has('abono'), p_descontar: fd.has('descontar') }))) ev.target.reset();
+        p_abono: fd.has('abono'), p_descontar: fd.has('descontar'),
+        ...(state.refOk && fd.get('periodo') ? { p_periodo: fd.get('periodo') } : {}) }))) ev.target.reset();
   };
 
   // Vínculo funcionário ↔ gerente (DP e Master); o funcionário vem do banco de RH
@@ -710,6 +738,7 @@ function bind() {
     if (state.uuOk && !unidadesDe(d.gerente_id).includes(d.unidade))
       return alert(`Este gerente não atende a unidade ${d.unidade}.\n\nPeça ao Master para ligar a unidade ao gerente em "Usuários do Sistema".`);
     d.saldo = +d.saldo;
+    if (state.quitOk) d.quitado_ate = d.quitado_ate || null; else delete d.quitado_ate; // sem a migração 5 o campo não existe no banco
     if (await run(sb.from('ferias_vinculos').upsert(d, { onConflict: 'unidade,codigo' }))) ev.target.reset();
   };
 
@@ -750,6 +779,78 @@ function bind() {
     };
     r.readAsDataURL(file);
   };
+}
+
+// Último período quitado (aba Vínculos): informado uma vez; depois o sistema avança sozinho a cada baixa/lançamento
+// e o limite é calculado: fim do próximo período aquisitivo + 12 meses (ex.: quitado 2023/2024 → limite 30/06/2026).
+const limiteDeQuitado = q => addDays(addMeses(q, 36), -1);
+function renderQuitado(valor) {
+  const f = $('#empForm').elements, sel = f.quitado_ate;
+  sel.closest('label').hidden = $('#quitHint').hidden = !state.quitOk;
+  if (!state.quitOk) return;
+  const ps = f.admissao.value ? periodosDe({ admissao: f.admissao.value }, hoje()).filter(p => p.completo).reverse() : [];
+  sel.innerHTML = '<option value="">Não informado (digitar o limite)</option>'
+    + ps.map(p => `<option value="${p.ini}">${rotuloPeriodo(p.ini)}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === valor) ? valor : '';
+  aplicarQuitado();
+}
+function aplicarQuitado() {
+  const f = $('#empForm').elements, q = f.quitado_ate.value;
+  f.limite2.readOnly = !!q;
+  if (q) f.limite2.value = limiteDeQuitado(q);
+}
+function bindQuitado() {
+  const f = $('#empForm');
+  f.elements.quitado_ate.onchange = aplicarQuitado;
+  f.elements.admissao.addEventListener('change', () => renderQuitado(f.elements.quitado_ate.value));
+  f.addEventListener('reset', () => setTimeout(() => renderQuitado(''), 0));
+}
+
+/* ---------- Período aquisitivo (ano de referência das férias) ---------- */
+// Cada período começa na admissão + n anos. As férias podem ser tiradas depois, mas pertencem ao período em que
+// o direito foi adquirido (ex.: direito desde 01/07/2026, férias em 01/01/2027, referentes a 2025/2026).
+// No pedido guardamos a data de início do período (periodo_inicio); a tela mostra "2025/2026".
+function rotuloPeriodo(ini) {
+  const a = ini.slice(0, 4), b = addDays(addMeses(ini, 12), -1).slice(0, 4);
+  return a === b ? a : `${a}/${b}`;
+}
+// Períodos da admissão até o último completo na data informada (no mínimo o 1º, mesmo em curso)
+function periodosDe(e, ate) {
+  let n = 0;
+  while (n < 80 && addMeses(e.admissao, 12 * (n + 1)) <= ate) n++;
+  return Array.from({ length: Math.max(1, n) }, (_, k) => {
+    const ini = addMeses(e.admissao, 12 * k);
+    return { ini, completo: addMeses(ini, 12) <= ate };
+  });
+}
+// Preenche o campo "Período aquisitivo" dos formulários de solicitação e de lançamento (padrão: o último completo)
+function renderPeriodos() {
+  $('#empForm').elements.quitado_ate.closest('label').hidden = $('#quitHint').hidden = !state.quitOk; // campo só com a migração 5
+  ['#reqForm', '#lancForm'].forEach(id => {
+    const f = $(id), sel = f.elements.periodo;
+    sel.closest('label').hidden = !state.refOk;
+    const e = state.db.find(x => x.id == f.elements.emp.value);
+    if (!state.refOk || !e) { sel.innerHTML = ''; return; }
+    const ate = f.elements.inicio.value || hoje();
+    let ps = periodosDe(e, ate);
+    const antes = sel.value;
+    if (e.quitado_ate) { // já há período quitado: só os ainda não quitados; o padrão é o mais antigo (o próximo a quitar)
+      const prox = addMeses(e.quitado_ate, 12);
+      ps = ps.filter(p => p.ini >= prox);
+      if (!ps.length) ps = [{ ini: prox, completo: addMeses(prox, 12) <= ate }];
+    }
+    sel.innerHTML = [...ps].reverse().map(p => `<option value="${p.ini}">${rotuloPeriodo(p.ini)}${p.completo ? '' : ' — em curso'}</option>`).join('');
+    sel.value = sel.dataset.manual && [...sel.options].some(o => o.value === antes) ? antes : (e.quitado_ate ? ps[0] : ps[ps.length - 1]).ini;
+  });
+}
+function bindPeriodos() {
+  ['#reqForm', '#lancForm'].forEach(id => {
+    const f = $(id);
+    f.elements.periodo.onchange = () => { f.elements.periodo.dataset.manual = '1'; };
+    f.elements.emp.onchange = () => { delete f.elements.periodo.dataset.manual; renderPeriodos(); };
+    f.elements.inicio.oninput = renderPeriodos;
+    f.addEventListener('reset', () => setTimeout(() => { delete f.elements.periodo.dataset.manual; renderPeriodos(); }));
+  });
 }
 
 /* ---------- 10. Painel de análise ---------- */
@@ -795,7 +896,7 @@ function analiseDados() {
 }
 
 const periodosHtml = x => x.prog.length ? x.prog.map(f =>
-  `<div class="per">${fmt(f.inicio)} → ${fmt(fim(f))} <span class="tag ${REQ_LABEL[f.status][1]}">${REQ_LABEL[f.status][0]}</span></div>`).join('') : '<span class="mudo">Sem férias no período</span>';
+  `<div class="per">${fmt(f.inicio)} → ${fmt(fim(f))} <span class="tag ${REQ_LABEL[f.status][1]}">${REQ_LABEL[f.status][0]}</span>${f.periodo_inicio ? ` <small class="mudo">ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</div>`).join('') : '<span class="mudo">Sem férias no período</span>';
 
 function renderAnalise() {
   if (!state.user) return;
@@ -818,12 +919,12 @@ function renderAnalise() {
     return `<tr><td>${i + 1}</td><td>${esc(e.nome)}<small class="sub">${esc(e.setor)} · ${esc(e.cargo || '')}</small></td>
       <td>${x.completou ? `${fmt(x.direito)}<small class="sub">há ${tempoDe(diff(d.ini, x.direito))}</small>`
         : `<span class="mudo">Em ${fmt(x.direito)}</span><small class="sub">ainda não completou</small>`}</td>
-      <td>${periodosHtml(x)}</td>
+      <td>${anoAquisitivoHtml(e)}</td><td>${periodosHtml(x)}</td>
       <td><b>${x.dias}</b> d<span class="barra" title="${x.dias} dias programados · ${x.sobra} disponíveis">
         <i class="prog" style="width:${x.dias / esc2 * 100}%"></i><i class="sobra" style="width:${x.sobra / esc2 * 100}%"></i></span></td>
       <td><b>${x.sobra}</b> d ${nota}</td>
       <td>${fmt(limiteAna(e))} ${urgTag(u)}</td></tr>`;
-  }).join('') || '<tr><td colspan="7" class="mudo">Nenhum colaborador neste filtro.</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="mudo">Nenhum colaborador neste filtro.</td></tr>';
   window.lucide && lucide.createIcons();
 }
 
@@ -896,11 +997,11 @@ function xlsxBlob(folhas) {
 
 function exportarAnalise() {
   const d = analiseDados(), r = d.resumo, modos = { com: 'Com férias no período', sem: 'Sem férias no período (com saldo)', todos: 'Todos' };
-  const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Completou 1 ano em', 'Já completou 1 ano?',
+  const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Completou 1 ano em', 'Já completou 1 ano?', 'Ano aquisitivo',
     'Limite 2º período', 'Saldo atual (dias)', 'Dias programados no período', 'Períodos programados', 'Situação dos pedidos', 'Disponível após as férias (dias)', 'Observação'] };
   const dados = d.linhas.map((x, i) => [i + 1, x.e.codigo, x.e.nome, x.e.cargo || '', x.e.setor, mgr(x.e.gerente_id), { d: x.e.admissao }, { d: x.direito },
-    x.completou ? 'Sim' : 'Não', { d: limiteAna(x.e) }, x.e.saldo, x.dias,
-    x.prog.map(f => `${fmt(f.inicio)} a ${fmt(fim(f))} (${f.dias} d)`).join(' | ') || 'Sem férias no período',
+    x.completou ? 'Sim' : 'Não', anoAquisitivoDe(x.e).rot, { d: limiteAna(x.e) }, x.e.saldo, x.dias,
+    x.prog.map(f => `${fmt(f.inicio)} a ${fmt(fim(f))} (${f.dias} d)${f.periodo_inicio ? ' ref. ' + rotuloPeriodo(f.periodo_inicio) : ''}`).join(' | ') || 'Sem férias no período',
     x.prog.map(f => REQ_LABEL[f.status][0]).join(' | '), x.sobra,
     d.sobram(x) ? `Sobram ${x.sobra} dias` : !x.prog.length && x.sobra > 0 ? 'Sem programação' : '']);
   const resumo = [{ estilo: 3, c: ['Painel de análise de férias'] }, [],
@@ -911,7 +1012,7 @@ function exportarAnalise() {
     ['Dias disponíveis (soma dos saldos)', r.sobra], ['Sem férias e com saldo', r.semProg], [],
     { estilo: 3, c: ['Colaboradores em férias por mês'] }, ...d.meses.map(m => [m.rot, m.n])];
   const blob = xlsxBlob([
-    { nome: 'Análise', linhas: [cab, ...dados], larguras: [11, 9, 30, 22, 14, 22, 12, 16, 12, 14, 12, 14, 42, 30, 16, 20], congelar: true, filtro: true },
+    { nome: 'Análise', linhas: [cab, ...dados], larguras: [11, 9, 30, 22, 14, 22, 12, 16, 12, 15, 14, 12, 14, 42, 30, 16, 20], congelar: true, filtro: true },
     { nome: 'Resumo', linhas: resumo, larguras: [38, 34] }]);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = `analise-ferias-${hoje()}.xlsx`; a.click();
@@ -920,6 +1021,6 @@ function exportarAnalise() {
 
 /* ---------- 9. Início: sempre abre na tela de login ---------- */
 (async () => {
-  bind(); bindAnalise(); preencherLogin(); applyLogo();
+  bind(); bindAnalise(); bindPeriodos(); bindQuitado(); preencherLogin(); applyLogo();
   window.lucide && lucide.createIcons();
 })();

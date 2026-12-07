@@ -251,3 +251,5 @@ td .per { white-space: nowrap; margin-bottom: 3px; }
 .barra i { display: block; height: 100%; }
 .barra i.prog { background: var(--accent); }
 .barra i.sobra { background: var(--orange); }
+
+#quitHint { flex: 1 1 100%; margin: 0; }

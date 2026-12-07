@@ -103,6 +103,7 @@
         <label>Colaborador <select name="emp" required></select></label>
         <label>Início das férias <input type="date" name="inicio" required></label>
         <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
+        <label class="grande">Período aquisitivo (ano de referência) <select name="periodo"></select></label>
         <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (vender 10 dias)</label>
         <button class="btn accent" type="submit"><i data-lucide="send"></i> Solicitar</button>
       </form>
@@ -112,6 +113,7 @@
         <label>Colaborador <select name="emp" required></select></label>
         <label>Início <input type="date" name="inicio" required></label>
         <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
+        <label class="grande">Período aquisitivo (ano de referência) <select name="periodo"></select></label>
         <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (10 dias vendidos)</label>
         <label class="check"><input type="checkbox" name="descontar"> Descontar do saldo atual</label>
         <button class="btn ghost" type="submit"><i data-lucide="history"></i> Lançar férias</button>
@@ -148,7 +150,9 @@
         </label>
         <label>Responsável (gerente ou DP) <select name="gerente_id" required></select></label>
         <label>Data de admissão <input type="date" name="admissao" required></label>
+        <label>Último período quitado <select name="quitado_ate"></select></label>
         <label>Data limite do 2º período <input type="date" name="limite2" required></label>
+        <p class="hint" id="quitHint" hidden>Informe uma vez o último período aquisitivo já tirado: o limite passa a ser calculado (fim do próximo período + 12 meses) e avança sozinho a cada baixa ou lançamento de férias.</p>
         <label>Saldo atual (dias) <input type="number" name="saldo" min="0" max="60" value="30" required></label>
         <button class="btn accent" type="submit"><i data-lucide="link"></i> Salvar vínculo</button>
         <button class="btn ghost" type="reset">Limpar</button>
@@ -210,7 +214,7 @@
       <p class="hint">Prioridade: quem completou 1 ano de casa há mais tempo aparece primeiro (desempate pelo vencimento do 2º período). “Disponível após” é o saldo que sobra depois das férias já aprovadas e das pendentes.</p>
       <div class="scroll">
         <table>
-          <thead><tr><th>#</th><th>Colaborador</th><th>Completou 1 ano</th><th>Férias no período</th><th>Dias</th><th>Disponível após</th><th>Limite 2º período</th></tr></thead>
+          <thead><tr><th>#</th><th>Colaborador</th><th>Completou 1 ano</th><th>Ano aquisitivo</th><th>Férias no período</th><th>Dias</th><th>Disponível após</th><th>Limite 2º período</th></tr></thead>
           <tbody id="anaBody"></tbody>
         </table>
       </div>
