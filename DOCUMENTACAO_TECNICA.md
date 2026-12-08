@@ -14,6 +14,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [10. Painel de Análise](#10-painel-de-análise)
 - [11. Período aquisitivo e trava do DP](#11-período-aquisitivo-e-trava-do-dp)
 - [12. Último período quitado e limite calculado](#12-último-período-quitado-e-limite-calculado)
+- [13. RH solicita, confirma a baixa e lança férias](#13-rh-solicita-confirma-a-baixa-e-lança-férias)
 
 ---
 
@@ -465,3 +466,20 @@ Requer `migracao_quitado.sql` (migração 5). Sem ela, o "Limite 2º período" c
 - **Quem não foi inicializado** continua com o limite digitado, como antes. A migração não preenche nada nos colaboradores já cadastrados.
 - **Limitações:** o avanço acontece na baixa, mesmo que as férias sejam fracionadas ou só parte dos 30 dias. Excluir um pedido confirmado (Master) não desfaz o período quitado: corrija no vínculo.
 - **Tolerância:** `state.quitOk` é detectado pela consulta a `ferias_vinculos.quitado_ate`; sem a migração o campo e a explicação ficam ocultos.
+
+---
+
+## 13. RH solicita, confirma a baixa e lança férias
+
+Requer `migracao_rh.sql` (migração 6) e o `app.js` novo.
+
+| Ação | Antes | Agora |
+|---|---|---|
+| Solicitar férias | Gerente, DP, Master | **Gerente, RH, DP, Master** |
+| Confirmar a baixa | DP, Master | **RH, DP, Master** |
+| Lançamento direto | DP, Master | **RH, DP, Master** |
+
+- **Solicitar (RH):** o RH solicita para **qualquer colaborador**, de todas as unidades, e não segue a regra de data do Gerente. Na tela, o formulário aparece para o RH com um aviso explicando isso (`CAN.criar`). No banco, a política `ped_inserir` aceita `Master` e `RH` em qualquer vínculo, e `Gerente`/`DP` só nos vinculados a eles.
+- **Baixa e lançamento:** `ferias_mudar_pedido` (ação `fim`) e `ferias_lancar` passam a aceitar o RH. Baixa e lançamento continuam quitando o período aquisitivo (capítulo 12).
+- **Alertas:** a nova solicitação criada pelo RH avisa os outros RH, o Master e o DP das unidades do pedido (quem criou não recebe).
+- **Não mudou:** o DP continua sem decidir ou lançar para os funcionários vinculados a ele. O RH continua só consultando os vínculos (editar vínculo e ajustar saldo ficam com DP e Master).

@@ -25,7 +25,7 @@ const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], 
 
 // Permissões por ação (perfis autorizados). 'master' = logo, usuários e exclusões.
 // A regra real fica no banco (RLS e funções); aqui só decide o que a tela mostra.
-const CAN = { criar: ['Gerente', 'DP', 'Master'], aprovar: ['RH', 'DP', 'Master'], baixa: ['DP', 'RH', 'Master'],
+const CAN = { criar: ['Gerente', 'RH', 'DP', 'Master'], aprovar: ['RH', 'DP', 'Master'], baixa: ['DP', 'RH', 'Master'],
   vincular: ['DP', 'RH', 'Master'], saldo: ['DP', 'RH', 'Master'], csv: ['DP', 'RH', 'Master'], lancar: ['DP', 'RH', 'Master'], master: ['Master'] };
 const can = a => CAN[a].includes(state.user.perfil);
 
@@ -252,7 +252,9 @@ function inicioMinimoGerente() {
 function aplicarRegraData() {
   const campo = $('#reqForm [name=inicio]'), aviso = $('#reqRegra'), g = regraGerente();
   const dp = state.user && state.user.perfil === 'DP';
-  aviso.hidden = !g && !dp;
+  const rh = state.user && state.user.perfil === 'RH';
+  aviso.hidden = !g && !dp && !rh;
+  if (rh) aviso.textContent = 'Como RH, você pode solicitar férias para qualquer colaborador, sem a regra de data do gerente.';
   if (dp) aviso.textContent = 'Como DP, você solicita férias apenas para os funcionários vinculados a você (aba Vínculos).';
   if (!g) return campo.removeAttribute('min');
   campo.min = inicioMinimoGerente();
