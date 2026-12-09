@@ -349,16 +349,31 @@ const anoAquisitivoHtml = e => { const a = anoAquisitivoDe(e); return `<b>${a.ro
 
 function renderTable() {
   const extra = state.user.perfil !== 'Gerente'; // colunas extras (código e ações) fora do perfil Gerente
-  $('#thead').innerHTML = `<tr>${extra ? '<th>Cód.</th>' : ''}<th>Colaborador</th><th>Unidade</th><th>Responsável</th><th>Status</th><th>Ano aquisitivo</th><th>Limite 2º período</th><th>Saldo</th>${extra ? '<th>Ações</th>' : ''}</tr>`;
+  $('#thead').innerHTML = `<tr>${extra ? '<th>Cód.</th>' : ''}<th>Colaborador</th><th>Unidade</th><th>Responsável</th><th>Status</th>${extra ? '<th>Ano aquisitivo</th>' : ''}<th>Limite 2º período</th><th>Saldo</th>${extra ? '<th>Ações</th>' : ''}</tr>`;
   const rows = filtered().sort((a, b) => ((urgencia(a) || {}).dias ?? 1e9) - ((urgencia(b) || {}).dias ?? 1e9));
   $('#tbody').innerHTML = rows.map(e => {
     const u = urgencia(e), s = statusOf(e);
     return `<tr class="${u ? u.nivel : ''}">${extra ? `<td>${e.codigo}</td>` : ''}
       <td>${esc(e.nome)}<small>${esc(e.cargo)}</small></td><td>${esc(e.setor)}</td><td>${respHtml(e.gerente_id)}</td>
       <td><span class="tag s-${STATUS_CLS[STATUS.indexOf(s)]}">${s}</span>${podeSair(e) && !u ? ' <span class="tag info">Já pode sair de férias</span>' : ''}</td>
-      <td>${anoAquisitivoHtml(e)}</td>
+      ${extra ? `<td>${anoAquisitivoHtml(e)}</td>` : ''}
       <td>${fmt(limiteExibido(e))} ${urgTag(u)}</td><td>${e.saldo} d</td>${extra ? `<td>${acoesEmp(e)}</td>` : ''}</tr>`;
   }).join('') || `<tr><td class="empty" colspan="9">Nenhum colaborador encontrado.</td></tr>`;
+}
+
+// Ano de referência visível: o Gerente só o vê depois que o pedido foi aprovado (quem aprova é quem escolhe).
+const refVisivel = f => !!f.periodo_inicio && (state.user.perfil !== 'Gerente' || ['aprovada', 'confirmada'].includes(f.status));
+// Períodos que ainda podem receber este pedido (os não quitados); o do pedido sempre entra na lista.
+function periodosAbertos(e, f) {
+  let ps = periodosDe(e, f.inicio).map(p => p.ini);
+  if (e.quitado_ate) { const prox = addMeses(e.quitado_ate, 12); ps = ps.filter(i => i >= prox); if (!ps.length) ps = [prox]; }
+  if (f.periodo_inicio && !ps.includes(f.periodo_inicio)) ps.push(f.periodo_inicio);
+  return ps.sort();
+}
+function seletorReferencia(e, f) {
+  const ps = periodosAbertos(e, f), sel = f.periodo_inicio && ps.includes(f.periodo_inicio) ? f.periodo_inicio : ps[0];
+  return `<label class="refsel" title="Ano de referência (período aquisitivo) destas férias"><small>Ref.</small> <select data-ref="${f.id}" data-atual="${f.periodo_inicio || ''}">${
+    ps.map(i => `<option value="${i}"${i === sel ? ' selected' : ''}>${rotuloPeriodo(i)}</option>`).join('')}</select></label>`;
 }
 
 function renderRequests() {
@@ -371,7 +386,7 @@ function renderRequests() {
     // O DP não decide as solicitações dos funcionários vinculados a ele (o banco também recusa): ficam com RH/Master.
     const propria = p === 'DP' && e.gerente_id === state.user.id, decide = can('aprovar') && !propria;
     const acoes = [
-      f.status === 'pendente' && decide ? b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
+      f.status === 'pendente' && decide ? (state.refOk ? seletorReferencia(e, f) + ' ' : '') + b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
       f.status === 'aprovada' && can('baixa') && !propria ? b('fim', 'Confirmar baixa', 'accent') : '',
       // RH, DP e Master podem reduzir os dias (faltas não justificadas), com justificativa obrigatória
       decide && f.status !== 'recusada' && f.dias > 1 ? b('red', 'Reduzir dias', 'ghost') : '',
@@ -379,7 +394,7 @@ function renderRequests() {
       can('master') ? b('del', 'Excluir', 'red') : ''].join(' ');
     const reduzido = f.dias_original && f.dias_original !== f.dias
       ? `<small class="reduzido">Reduzido de ${f.dias_original} para ${f.dias} dias — ${esc(f.reducao_justificativa || '')}</small>` : '';
-    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}${f.periodo_inicio ? `<small class="sub">Ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
+    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}${refVisivel(f) ? `<small class="sub">Ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
       <td>${f.dias}${f.abono ? ' + 10 (abono)' : ''}${reduzido}</td><td><span class="tag s-${cls}">${label}</span></td>
       <td>${esc(f.justificativa || '—')}</td><td>${acoes}</td></tr>`;
   }).join('') || `<tr><td class="empty" colspan="7">Nenhuma solicitação.</td></tr>`;
@@ -484,7 +499,12 @@ async function acao(a, p) {
     if (!j) return;
   }
   if (a === 'del' && !confirm('Excluir este pedido?')) return;
-  run(sb.rpc('ferias_mudar_pedido', { p: +p, acao: a, j }));
+  const args = { p: +p, acao: a, j };
+  if (a === 'ok') { // ano de referência escolhido por quem aprova; só envia se trocou o padrão
+    const sel = document.querySelector(`select[data-ref="${p}"]`);
+    if (sel && sel.value && sel.value !== sel.dataset.atual) args.p_periodo = sel.value;
+  }
+  run(sb.rpc('ferias_mudar_pedido', args));
 }
 
 // Funcionário: vincular/editar vínculo (DP/Master), ajustar saldo (DP/Master) e remover vínculo (Master).
@@ -715,7 +735,7 @@ function bind() {
         return alert(`Data não permitida.\n\nHoje é ${fmt(hoje())}: o gerente só pode solicitar férias a partir de ${fmt(min)}.\n\n`
           + 'Regra: até o dia 15 libera o mês seguinte; a partir do dia 16, somente do 2º mês seguinte em diante.');
     }
-    if (state.refOk && fd.get('periodo')) f.periodo_inicio = fd.get('periodo'); // ano de referência (período aquisitivo)
+    if (state.refOk && fd.get('periodo') && !regraGerente()) f.periodo_inicio = fd.get('periodo'); // ano de referência (o Gerente não envia: o padrão vem do banco)
     if (f.inicio < hoje()) return alert('A data de início não pode estar no passado.');
     if (custo(f) > disponivel(e)) return alert(`Saldo livre insuficiente (${disponivel(e)} dias).`);
     if (await run(sb.from('ferias_pedidos').insert(f))) ev.target.reset();
@@ -830,7 +850,7 @@ function renderPeriodos() {
   $('#empForm').elements.quitado_ate.closest('label').hidden = $('#quitHint').hidden = !state.quitOk; // campo só com a migração 5
   ['#reqForm', '#lancForm'].forEach(id => {
     const f = $(id), sel = f.elements.periodo;
-    sel.closest('label').hidden = !state.refOk;
+    sel.closest('label').hidden = !state.refOk || (id === '#reqForm' && state.user.perfil === 'Gerente'); // Gerente não informa o período: quem aprova escolhe
     const e = state.db.find(x => x.id == f.elements.emp.value);
     if (!state.refOk || !e) { sel.innerHTML = ''; return; }
     const ate = f.elements.inicio.value || hoje();
@@ -898,13 +918,14 @@ function analiseDados() {
 }
 
 const periodosHtml = x => x.prog.length ? x.prog.map(f =>
-  `<div class="per">${fmt(f.inicio)} → ${fmt(fim(f))} <span class="tag ${REQ_LABEL[f.status][1]}">${REQ_LABEL[f.status][0]}</span>${f.periodo_inicio ? ` <small class="mudo">ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</div>`).join('') : '<span class="mudo">Sem férias no período</span>';
+  `<div class="per">${fmt(f.inicio)} → ${fmt(fim(f))} <span class="tag ${REQ_LABEL[f.status][1]}">${REQ_LABEL[f.status][0]}</span>${refVisivel(f) ? ` <small class="mudo">ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</div>`).join('') : '<span class="mudo">Sem férias no período</span>';
 
 function renderAnalise() {
   if (!state.user) return;
   const sel = $('#anaSetor'), setores = [...new Set(team().map(e => e.setor))].sort();
   if (sel.dataset.n !== String(setores.length)) { fillSelect(sel, setores, 'Todas as unidades'); sel.dataset.n = setores.length; }
   const d = analiseDados(), r = d.resumo;
+  $('#ana .scroll table').classList.toggle('sem-ano', state.user.perfil === 'Gerente'); // Gerente não vê o ano aquisitivo
   $('#anaPeriodo').textContent = `Período analisado: ${fmt(d.ini)} a ${fmt(d.lim)} (${ana.meses} ${ana.meses === 1 ? 'mês' : 'meses'}).`;
   $('#anaKpis').innerHTML = [
     ['users', 'Colaboradores analisados', r.total], ['sun', 'Com férias no período', r.com],
@@ -998,12 +1019,14 @@ function xlsxBlob(folhas) {
 }
 
 function exportarAnalise() {
+  // Gerente: a coluna "Ano aquisitivo" (índice 9) não existe na planilha dele
+  const semAno = ls => state.user.perfil !== 'Gerente' ? ls : ls.map(l => { if (l.c) return { ...l, c: l.c.filter((_, i) => i !== 9) }; return l.filter((_, i) => i !== 9); });
   const d = analiseDados(), r = d.resumo, modos = { com: 'Com férias no período', sem: 'Sem férias no período (com saldo)', todos: 'Todos' };
   const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Completou 1 ano em', 'Já completou 1 ano?', 'Ano aquisitivo',
     'Limite 2º período', 'Saldo atual (dias)', 'Dias programados no período', 'Períodos programados', 'Situação dos pedidos', 'Disponível após as férias (dias)', 'Observação'] };
   const dados = d.linhas.map((x, i) => [i + 1, x.e.codigo, x.e.nome, x.e.cargo || '', x.e.setor, mgr(x.e.gerente_id), { d: x.e.admissao }, { d: x.direito },
     x.completou ? 'Sim' : 'Não', anoAquisitivoDe(x.e).rot, { d: limiteAna(x.e) }, x.e.saldo, x.dias,
-    x.prog.map(f => `${fmt(f.inicio)} a ${fmt(fim(f))} (${f.dias} d)${f.periodo_inicio ? ' ref. ' + rotuloPeriodo(f.periodo_inicio) : ''}`).join(' | ') || 'Sem férias no período',
+    x.prog.map(f => `${fmt(f.inicio)} a ${fmt(fim(f))} (${f.dias} d)${refVisivel(f) ? ' ref. ' + rotuloPeriodo(f.periodo_inicio) : ''}`).join(' | ') || 'Sem férias no período',
     x.prog.map(f => REQ_LABEL[f.status][0]).join(' | '), x.sobra,
     d.sobram(x) ? `Sobram ${x.sobra} dias` : !x.prog.length && x.sobra > 0 ? 'Sem programação' : '']);
   const resumo = [{ estilo: 3, c: ['Painel de análise de férias'] }, [],
@@ -1014,7 +1037,7 @@ function exportarAnalise() {
     ['Dias disponíveis (soma dos saldos)', r.sobra], ['Sem férias e com saldo', r.semProg], [],
     { estilo: 3, c: ['Colaboradores em férias por mês'] }, ...d.meses.map(m => [m.rot, m.n])];
   const blob = xlsxBlob([
-    { nome: 'Análise', linhas: [cab, ...dados], larguras: [11, 9, 30, 22, 14, 22, 12, 16, 12, 15, 14, 12, 14, 42, 30, 16, 20], congelar: true, filtro: true },
+    { nome: 'Análise', linhas: semAno([cab, ...dados]), larguras: semAno([[11, 9, 30, 22, 14, 22, 12, 16, 12, 15, 14, 12, 14, 42, 30, 16, 20]])[0], congelar: true, filtro: true },
     { nome: 'Resumo', linhas: resumo, larguras: [38, 34] }]);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = `analise-ferias-${hoje()}.xlsx`; a.click();

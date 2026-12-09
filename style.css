@@ -253,3 +253,9 @@ td .per { white-space: nowrap; margin-bottom: 3px; }
 .barra i.sobra { background: var(--orange); }
 
 #quitHint { flex: 1 1 100%; margin: 0; }
+
+/* Ano de referência escolhido por quem aprova; coluna oculta para o Gerente no painel */
+.refsel { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; }
+.refsel small { color: var(--muted, #777); }
+.refsel select { padding: 4px 6px; font-size: .85rem; border-radius: 8px; }
+#ana table.sem-ano th:nth-child(4), #ana table.sem-ano td:nth-child(4) { display: none; }

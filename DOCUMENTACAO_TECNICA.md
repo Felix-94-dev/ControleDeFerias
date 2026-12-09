@@ -15,6 +15,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [11. Período aquisitivo e trava do DP](#11-período-aquisitivo-e-trava-do-dp)
 - [12. Último período quitado e limite calculado](#12-último-período-quitado-e-limite-calculado)
 - [13. RH solicita, confirma a baixa e lança férias](#13-rh-solicita-confirma-a-baixa-e-lança-férias)
+- [14. Ano de referência escolhido por quem aprova](#14-ano-de-referência-escolhido-por-quem-aprova)
 
 ---
 
@@ -483,3 +484,31 @@ Requer `migracao_rh.sql` (migração 6) e o `app.js` novo.
 - **Baixa e lançamento:** `ferias_mudar_pedido` (ação `fim`) e `ferias_lancar` passam a aceitar o RH. Baixa e lançamento continuam quitando o período aquisitivo (capítulo 12).
 - **Alertas:** a nova solicitação criada pelo RH avisa os outros RH, o Master e o DP das unidades do pedido (quem criou não recebe).
 - **Não mudou:** o DP continua sem decidir ou lançar para os funcionários vinculados a ele. O RH continua só consultando os vínculos (editar vínculo e ajustar saldo ficam com DP e Master).
+
+---
+
+## 14. Ano de referência escolhido por quem aprova
+
+Requer `migracao_referencia.sql` (migração 7, parte 8 do `schema_completo.sql`) e o `app.js` novo. O Gerente não precisa entender "período aquisitivo": quem decide a referência é o RH, o DP ou o Master, na hora de aprovar.
+
+### Gerente
+- O formulário de solicitação **não mostra** o campo "Período aquisitivo" e o app não envia `periodo_inicio`; o trigger `ferias_trg_periodo` grava o **padrão** (próximo período a quitar, ou o período da admissão, como antes).
+- A referência só aparece para o Gerente **depois que o pedido é aprovado** (`refVisivel`): lista de pedidos ("Ref. 2025/2026"), alertas de aprovação/redução, Painel de Análise e Excel.
+- A coluna **Ano aquisitivo** deixa de existir para o Gerente na Visão Geral, no Painel de Análise (classe CSS `sem-ano`) e na planilha Excel.
+
+### RH, DP e Master
+- Na aba Solicitações, cada pedido **pendente** ganha um seletor "Ref." ao lado de **Aprovar**, com os períodos **ainda não quitados** (a partir de `quitado_ate + 12 meses`; sem período quitado, todos desde a admissão). Já vem marcado o período do pedido (o padrão), então basta aprovar.
+- Ao aprovar, o app chama `ferias_mudar_pedido(p, 'ok', null, null, p_periodo)`. O `p_periodo` só é enviado quando o valor foi **trocado**; sem troca vale a chamada anterior (compatível com bancos sem a migração 7).
+- A redução de dias de um pedido pendente (que também aprova) mantém o período padrão.
+- Os formulários de solicitação (RH, DP, Master) e de lançamento direto continuam com o campo "Período aquisitivo".
+
+### Banco
+- `ferias_mudar_pedido` ganha o parâmetro `p_periodo date default null`: na ação `ok`, `periodo_inicio = coalesce(p_periodo, periodo_inicio)`, gravado **antes** do alerta de aprovação (o alerta já leva o período escolhido) e antes da baixa (que quita esse período).
+- A assinatura antiga (4 parâmetros) é removida (`drop function`) para não gerar duas versões da função.
+- Exemplo testado: Gerente pede férias com `quitado_ate = 12/03/2024` (padrão 2025/2026); o RH aprova escolhendo 2026/2027; na baixa, `quitado_ate` vira 12/03/2026 e o limite passa a 11/03/2029.
+
+### Onde está no código
+`refVisivel`, `periodosAbertos`, `seletorReferencia`, `acao('ok')`, `renderRequests`, `renderTable`, `renderPeriodos` (oculta o campo do Gerente), `renderAnalise` e `exportarAnalise` (`semAno`) no `app.js`; `.refsel` e `.sem-ano` no `style.css`.
+
+### Período parcialmente tirado
+Se o colaborador tirou só parte de um período (ex.: 15 dias de 2025/2026), informe como **último período quitado** o anterior (2024/2025) e ajuste o **saldo** para os dias que faltam. Não use o lançamento direto para os dias já tirados: ele quita o período inteiro. A baixa dos dias restantes quita o período.
