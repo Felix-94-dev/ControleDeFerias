@@ -17,6 +17,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [13. RH solicita, confirma a baixa e lança férias](#13-rh-solicita-confirma-a-baixa-e-lança-férias)
 - [14. Ano de referência escolhido por quem aprova](#14-ano-de-referência-escolhido-por-quem-aprova)
 - [15. Afastamento pelo INSS](#15-afastamento-pelo-inss)
+- [16. Etiqueta "Já pode sair de férias"](#16-etiqueta-já-pode-sair-de-férias)
 
 ---
 
@@ -543,3 +544,15 @@ Como o período passa a partir de `quitado_ate + 12 meses` (e não mais do anive
 
 ### Exemplo testado
 Quitado 12/03/2024; afastado em 10/01/2026; retorno em 14/09/2026 reiniciando: `quitado_ate = 14/09/2025`, o próximo período a quitar começa em **14/09/2026** e o limite fica em **13/09/2028**; um pedido novo já nasce com referência 2026/2027. Testado também: Gerente não registra; pedido e lançamento durante o afastamento são recusados; a migração pode ser executada mais de uma vez.
+
+---
+
+## 16. Etiqueta "Já pode sair de férias"
+
+Correção no `podeSair` (`app.js`). Antes, a etiqueta aparecia para quem tinha saldo, nenhum pedido e mais de 12 meses de casa, **mesmo com o último período quitado informado**. Isso marcava como "já pode sair" quem ainda estava dentro do período aquisitivo em curso.
+
+Regra atual (continua exigindo: sem afastamento, sem pedidos e saldo maior que zero):
+- **Com período quitado informado:** só aparece quando o próximo período a quitar já foi completado, ou seja, `quitado_ate + 24 meses <= hoje`. É a mesma conta da nota "já completo" da coluna Ano aquisitivo.
+- **Sem período quitado:** vale a regra anterior (12 meses de casa, para a 1ª férias).
+
+Exemplo: admissão 13/01/2020 e último quitado 2025/2026 (`quitado_ate = 13/01/2025`). O período 2026/2027 só completa em 13/01/2027, então a etiqueta só aparece a partir dessa data.

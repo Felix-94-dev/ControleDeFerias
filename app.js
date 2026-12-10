@@ -242,8 +242,10 @@ const urgTag = u => u
   ? `<span class="tag ${u.nivel}">${u.diasVisiveis < 0 ? `Vencido há ${-u.diasVisiveis} dias` : `Vence em ${u.diasVisiveis} dias`}</span>`
   : '';
 
-// 1ª férias: sem pedidos, saldo e 12 meses de casa.
-const podeSair = e => !e.afastado_desde && !e.ferias.length && e.saldo > 0 && diff(hoje(), e.admissao) >= 365;
+// Já pode sair: sem pedidos e com saldo. Com período quitado informado, só quando o PRÓXIMO período a quitar já foi completado
+// (quitado + 24 meses); sem período quitado, vale 12 meses de casa (1ª férias).
+const podeSair = e => !e.afastado_desde && !e.ferias.length && e.saldo > 0
+  && (e.quitado_ate ? addMeses(e.quitado_ate, 24) <= hoje() : diff(hoje(), e.admissao) >= 365);
 
 // Trava do Gerente: até o dia 15 pode pedir para o mês seguinte; do dia 16 em diante, só a partir do 2º mês seguinte.
 // Ex.: 15/11 → 01/12; 16/11 → 01/01 (o Date do JS já vira o ano sozinho).
