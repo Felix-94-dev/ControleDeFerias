@@ -259,3 +259,6 @@ td .per { white-space: nowrap; margin-bottom: 3px; }
 .refsel small { color: var(--muted, #777); }
 .refsel select { padding: 4px 6px; font-size: .85rem; border-radius: 8px; }
 #ana table.sem-ano th:nth-child(4), #ana table.sem-ano td:nth-child(4) { display: none; }
+
+/* Afastamento pelo INSS */
+.s-afast { background: #e2e2e2; color: #444; }

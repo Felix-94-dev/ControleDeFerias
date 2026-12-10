@@ -16,6 +16,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [12. Último período quitado e limite calculado](#12-último-período-quitado-e-limite-calculado)
 - [13. RH solicita, confirma a baixa e lança férias](#13-rh-solicita-confirma-a-baixa-e-lança-férias)
 - [14. Ano de referência escolhido por quem aprova](#14-ano-de-referência-escolhido-por-quem-aprova)
+- [15. Afastamento pelo INSS](#15-afastamento-pelo-inss)
 
 ---
 
@@ -512,3 +513,33 @@ Requer `migracao_referencia.sql` (migração 7, parte 8 do `schema_completo.sql`
 
 ### Período parcialmente tirado
 Se o colaborador tirou só parte de um período (ex.: 15 dias de 2025/2026), informe como **último período quitado** o anterior (2024/2025) e ajuste o **saldo** para os dias que faltam. Não use o lançamento direto para os dias já tirados: ele quita o período inteiro. A baixa dos dias restantes quita o período.
+
+---
+
+## 15. Afastamento pelo INSS
+
+Requer `migracao_afastamento.sql` (migração 8, parte 9 do `schema_completo.sql`) e o `app.js` novo. Sem a migração, os botões não aparecem e o sistema funciona como antes (sonda `afastOk`).
+
+### Regras
+- **Quem registra:** RH, DP e Master (o DP e os demais respeitam as unidades do usuário). O Gerente não registra nem vê botões.
+- **Enquanto afastado** (`ferias_vinculos.afastado_desde` preenchido):
+  - status **Afastado (INSS)** na Visão Geral (`STATUS[5]`, classe `s-afast`);
+  - `urgencia()` devolve nulo: sai da faixa vermelha, do KPI de vencimento e dos "Vence em X dias";
+  - sai do Painel de Análise (`analiseDados`) e do Excel, e das listas de solicitação e de lançamento direto; "Já pode sair de férias" não aparece;
+  - o banco recusa **novo pedido e lançamento direto** (trigger `ferias_pedido_afastado`, `before insert` em `ferias_pedidos`). Pedidos pendentes anteriores continuam e podem ser recusados.
+- **Retorno:** `ferias_retornar(p_vinculo, p_retorno, p_reiniciar)` limpa `afastado_desde` e, com `p_reiniciar = true` (padrão), faz `quitado_ate = retorno − 12 meses`. O próximo período a quitar passa a começar no retorno, o trigger `ferias_trg_limite` recalcula o limite (**retorno + 24 meses − 1 dia**) e o período padrão dos novos pedidos também parte do retorno.
+- **Seis meses:** o app avisa quando o afastamento teve até 180 dias (em regra não reinicia o período) e pergunta se deve reiniciar mesmo assim; acima de 180 dias o reinício é direto. A regra legal (CLT, art. 133) deve ser confirmada com o DP/jurídico.
+- **Saldo:** não é alterado no retorno; o DP/Master ajusta pelo botão **Saldo** se for o caso.
+- **Histórico:** tabela `ferias_afastamentos` (início, fim, se reiniciou, quem registrou), com RLS de leitura herdada dos vínculos.
+
+### Funções do banco
+| Função | O que faz |
+|---|---|
+| `ferias_afastar(p_vinculo, p_inicio)` | Marca o afastamento; recusa se já houver um aberto |
+| `ferias_retornar(p_vinculo, p_retorno, p_reiniciar default true)` | Encerra o afastamento; recusa retorno anterior ao início |
+
+### Períodos depois de um reinício
+Como o período passa a partir de `quitado_ate + 12 meses` (e não mais do aniversário de admissão), `renderPeriodos` e `periodosAbertos` usam `periodosAPartir(prox, ate)` quando há período quitado. No caso comum (quitado em um aniversário) o resultado é o mesmo de antes.
+
+### Exemplo testado
+Quitado 12/03/2024; afastado em 10/01/2026; retorno em 14/09/2026 reiniciando: `quitado_ate = 14/09/2025`, o próximo período a quitar começa em **14/09/2026** e o limite fica em **13/09/2028**; um pedido novo já nasce com referência 2026/2027. Testado também: Gerente não registra; pedido e lançamento durante o afastamento são recusados; a migração pode ser executada mais de uma vez.

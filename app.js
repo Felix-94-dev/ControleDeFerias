@@ -12,8 +12,8 @@ const DAY = 864e5;
 const DOMINIO = 'sistema.local';
 const emailDe = v => { v = v.trim().toLowerCase(); return v.includes('@') ? v : `${v}@${DOMINIO}`; };
 
-const STATUS = ['Em Férias', 'Retornando em Breve', 'Férias Agendadas', 'Aguardando Aprovação', 'Ativo / Trabalhando'];
-const STATUS_CLS = ['ferias', 'retorno', 'agendada', 'pend', 'ativo'];
+const STATUS = ['Em Férias', 'Retornando em Breve', 'Férias Agendadas', 'Aguardando Aprovação', 'Ativo / Trabalhando', 'Afastado (INSS)'];
+const STATUS_CLS = ['ferias', 'retorno', 'agendada', 'pend', 'ativo', 'afast'];
 const REQ_LABEL = { pendente: ['Aguardando Aprovação', 'pend'], aprovada: ['Aguardando Baixa DP', 'retorno'],
   confirmada: ['Férias Agendadas', 'agendada'], recusada: ['Recusada', 'no'] };
 
@@ -21,7 +21,7 @@ const REQ_LABEL = { pendente: ['Aguardando Aprovação', 'pend'], aprovada: ['Ag
 // quitOk = migracao_quitado.sql já foi aplicada (último período quitado e limite calculado)
 // refOk = migracao_periodo.sql já foi aplicada (período aquisitivo nos pedidos)
 // alertas = sino (ferias_alertas do usuário logado); alertasOk = migracao_alertas.sql já foi aplicada no banco
-const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false, alertas: [], alertasOk: false, refOk: false, quitOk: false };
+const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], uuOk: false, alertas: [], alertasOk: false, refOk: false, quitOk: false, afastOk: false };
 
 // Permissões por ação (perfis autorizados). 'master' = logo, usuários e exclusões.
 // A regra real fica no banco (RLS e funções); aqui só decide o que a tela mostra.
@@ -81,7 +81,7 @@ const fim = f => addDays(f.inicio, f.dias - 1);                 // último dia d
 /* ---------- 3. Dados (Supabase) ---------- */
 // Funcionários do RH (já com vínculo), pedidos e usuários; o banco filtra por perfil.
 async function carregar() {
-  const [c, p, u, uu, al, rf, qt] = await Promise.all([
+  const [c, p, u, uu, al, rf, qt, af] = await Promise.all([
     sb.rpc('ferias_colaboradores'),
     sb.from('ferias_pedidos').select('*'),
     sb.from('ferias_perfis').select('*').order('nome'),
@@ -89,6 +89,7 @@ async function carregar() {
     sb.from('ferias_alertas').select('*').order('criado_em', { ascending: false }).limit(50),
     sb.from('ferias_pedidos').select('periodo_inicio').limit(1), // sonda: a coluna só existe depois da migração 4
     sb.from('ferias_vinculos').select('id,quitado_ate'), // só existe depois da migração 5
+    sb.from('ferias_vinculos').select('id,afastado_desde'), // só existe depois da migração 8 (afastamento INSS)
   ]);
   const err = c.error || p.error || u.error;
   if (err) return alert(err.message);
@@ -96,11 +97,13 @@ async function carregar() {
   state.uuOk = !uu.error; state.uu = uu.error ? [] : uu.data;
   state.refOk = !rf.error;
   state.quitOk = !qt.error;
+  state.afastOk = !af.error;
+  const afas = new Map((af.error ? [] : af.data).map(x => [x.id, x.afastado_desde]));
   const quit = new Map((qt.error ? [] : qt.data).map(x => [x.id, x.quitado_ate]));
   state.alertasOk = !al.error; state.alertas = al.error ? [] : al.data;
   // traduz as colunas do RH para os nomes usados na tela (unidade = setor, função = cargo)
   state.db = c.data.map(r => ({ id: r.vinculo_id, codigo: r.codigo, nome: r.nome, cargo: r.funcao, setor: r.unidade,
-    gerente_id: r.gerente_id, admissao: r.admissao, limite2: r.limite2, saldo: r.saldo, quitado_ate: quit.get(r.vinculo_id) || null,
+    gerente_id: r.gerente_id, admissao: r.admissao, limite2: r.limite2, saldo: r.saldo, quitado_ate: quit.get(r.vinculo_id) || null, afastado_desde: afas.get(r.vinculo_id) || null,
     ferias: p.data.filter(f => f.vinculo_id === r.vinculo_id) }));
   state.users = u.data;
 }
@@ -207,6 +210,7 @@ const team = () => state.db.filter(e => e.id && (state.user.perfil !== 'Gerente'
 
 // Status em tempo real: só férias confirmadas pelo DP contam como gozo/agendamento.
 function statusOf(e) {
+  if (e.afastado_desde) return STATUS[5]; // afastado pelo INSS: sem férias, sem alertas de vencimento
   const h = hoje(), ok = e.ferias.filter(f => f.status === 'confirmada');
   const atual = ok.find(f => f.inicio <= h && h <= fim(f));
   if (atual) return diff(fim(atual), h) <= 5 ? STATUS[1] : STATUS[0];
@@ -223,7 +227,7 @@ const FOLGA = 60; // dias de folga internos entre o limite real e o limite exibi
 const limiteExibido = e => state.user.perfil === 'Gerente' ? addDays(e.limite2, -FOLGA) : e.limite2;
 
 function urgencia(e) {
-  if (e.saldo <= 0) return null;
+  if (e.saldo <= 0 || e.afastado_desde) return null;
   const dias = diff(e.limite2, hoje());
   if (dias > 120) return null;
   const diasVisiveis = dias - FOLGA;
@@ -239,7 +243,7 @@ const urgTag = u => u
   : '';
 
 // 1ª férias: sem pedidos, saldo e 12 meses de casa.
-const podeSair = e => !e.ferias.length && e.saldo > 0 && diff(hoje(), e.admissao) >= 365;
+const podeSair = e => !e.afastado_desde && !e.ferias.length && e.saldo > 0 && diff(hoje(), e.admissao) >= 365;
 
 // Trava do Gerente: até o dia 15 pode pedir para o mês seguinte; do dia 16 em diante, só a partir do 2º mês seguinte.
 // Ex.: 15/11 → 01/12; 16/11 → 01/01 (o Date do JS já vira o ano sozinho).
@@ -314,11 +318,11 @@ function renderFilters() {
   $('#kpiChip').hidden = !k;
   if (k) $('#kpiChip').innerHTML = `Filtro: ${k[1]} ✕`;
   const opt = e => `<option value="${e.id}">${esc(e.nome)} — saldo livre ${disponivel(e)} d</option>`;
-  $('#lancForm [name=emp]').innerHTML = team().filter(e => state.user.perfil !== 'DP' || e.gerente_id !== state.user.id).map(opt).join('');
+  $('#lancForm [name=emp]').innerHTML = team().filter(e => !e.afastado_desde && (state.user.perfil !== 'DP' || e.gerente_id !== state.user.id)).map(opt).join('');
   $('#reqForm [name=emp]').innerHTML = paraSolicitar().map(opt).join('');
 }
 // Quem pode ter férias solicitadas por este usuário: o DP só pede para os funcionários vinculados a ele.
-const paraSolicitar = () => team().filter(e => state.user.perfil !== 'DP' || e.gerente_id === state.user.id);
+const paraSolicitar = () => team().filter(e => !e.afastado_desde && (state.user.perfil !== 'DP' || e.gerente_id === state.user.id));
 
 // Lista filtrada por busca, setor, status e KPI ativo.
 function filtered() {
@@ -331,6 +335,7 @@ function filtered() {
 const acoesEmp = e => [
   can('vincular') ? btn(`data-ea="edit" data-e="${esc(key(e))}"`, 'Vínculo', 'ghost') : '',
   can('saldo') ? btn(`data-ea="saldo" data-e="${esc(key(e))}"`, 'Saldo', 'ghost') : '',
+  can('vincular') && state.afastOk ? (e.afastado_desde ? btn(`data-ea="retorno" data-e="${esc(key(e))}"`, 'Registrar retorno', 'accent') : btn(`data-ea="afastar" data-e="${esc(key(e))}"`, 'Afastar (INSS)', 'ghost')) : '',
   can('master') ? btn(`data-ea="del" data-e="${esc(key(e))}"`, 'Remover vínculo', 'red') : ''].join(' ');
 
 // Ano aquisitivo na Visão Geral: o das próximas férias programadas (ou em andamento); sem programação,
@@ -366,7 +371,7 @@ const refVisivel = f => !!f.periodo_inicio && (state.user.perfil !== 'Gerente' |
 // Períodos que ainda podem receber este pedido (os não quitados); o do pedido sempre entra na lista.
 function periodosAbertos(e, f) {
   let ps = periodosDe(e, f.inicio).map(p => p.ini);
-  if (e.quitado_ate) { const prox = addMeses(e.quitado_ate, 12); ps = ps.filter(i => i >= prox); if (!ps.length) ps = [prox]; }
+  if (e.quitado_ate) ps = periodosAPartir(addMeses(e.quitado_ate, 12), f.inicio).map(p => p.ini);
   if (f.periodo_inicio && !ps.includes(f.periodo_inicio)) ps.push(f.periodo_inicio);
   return ps.sort();
 }
@@ -519,6 +524,14 @@ function preencherVinculo(e) {
   $('#vinNome').value = `${e.nome} — cód. ${e.codigo} · ${e.setor}`;
 }
 
+// Lê dd/mm/aaaa (ou aaaa-mm-dd) e devolve aaaa-mm-dd; vazio/inválido = null
+function lerData(t) {
+  t = String(t || '').trim(); let m;
+  if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))) t = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t) || isNaN(parse(t))) { if (t) alert('Data inválida. Use dd/mm/aaaa.'); return null; }
+  return t;
+}
+
 function acaoEmp(a, k) {
   const e = state.db.find(x => key(x) === k);
   if (a === 'edit') {
@@ -530,6 +543,23 @@ function acaoEmp(a, k) {
   if (a === 'saldo') {
     const v = parseInt(prompt(`Novo saldo de ${e.nome} (dias):`, e.saldo), 10);
     if (!isNaN(v) && v >= 0) run(sb.from('ferias_vinculos').update({ saldo: v }).eq('id', e.id));
+  }
+  if (a === 'afastar') {
+    const d = lerData(prompt(`Início do afastamento (INSS) de ${e.nome} (dd/mm/aaaa):`, fmt(hoje())));
+    if (d) run(sb.rpc('ferias_afastar', { p_vinculo: e.id, p_inicio: d }));
+  }
+  if (a === 'retorno') {
+    const d = lerData(prompt(`Data de retorno de ${e.nome} (dd/mm/aaaa):`, fmt(hoje())));
+    if (!d) return;
+    const dias = diff(d, e.afastado_desde);
+    if (dias < 0) return alert('A data de retorno não pode ser anterior ao início do afastamento.');
+    let reiniciar = true;
+    if (dias > 180) { if (!confirm(`Afastamento de ${dias} dias (desde ${fmt(e.afastado_desde)}).\n\nO período aquisitivo será REINICIADO a partir de ${fmt(d)}. Confirmar o retorno?`)) return; }
+    else {
+      reiniciar = confirm(`Afastamento de ${dias} dias (até 6 meses normalmente NÃO reinicia o período).\n\nOK = reiniciar o período a partir de ${fmt(d)}\nCancelar = escolher manter o período`);
+      if (!reiniciar && !confirm('Registrar o retorno SEM reiniciar o período aquisitivo?')) return;
+    }
+    run(sb.rpc('ferias_retornar', { p_vinculo: e.id, p_retorno: d, p_reiniciar: reiniciar }));
   }
   if (a === 'del' && confirm(`Remover o vínculo de ${e.nome}? Os pedidos de férias dele também serão apagados.`))
     run(sb.from('ferias_vinculos').delete().eq('id', e.id));
@@ -836,6 +866,12 @@ function rotuloPeriodo(ini) {
   const a = ini.slice(0, 4), b = addDays(addMeses(ini, 12), -1).slice(0, 4);
   return a === b ? a : `${a}/${b}`;
 }
+// Períodos a partir do próximo a quitar (quitado + 12 meses): vale também depois de um retorno de afastamento, quando o período reinicia
+function periodosAPartir(prox, ate) {
+  let n = 0;
+  while (n < 80 && addMeses(prox, 12 * (n + 1)) <= ate) n++;
+  return Array.from({ length: Math.max(1, n) }, (_, k) => { const ini = addMeses(prox, 12 * k); return { ini, completo: addMeses(ini, 12) <= ate }; });
+}
 // Períodos da admissão até o último completo na data informada (no mínimo o 1º, mesmo em curso)
 function periodosDe(e, ate) {
   let n = 0;
@@ -857,9 +893,7 @@ function renderPeriodos() {
     let ps = periodosDe(e, ate);
     const antes = sel.value;
     if (e.quitado_ate) { // já há período quitado: só os ainda não quitados; o padrão é o mais antigo (o próximo a quitar)
-      const prox = addMeses(e.quitado_ate, 12);
-      ps = ps.filter(p => p.ini >= prox);
-      if (!ps.length) ps = [{ ini: prox, completo: addMeses(prox, 12) <= ate }];
+      ps = periodosAPartir(addMeses(e.quitado_ate, 12), ate);
     }
     sel.innerHTML = [...ps].reverse().map(p => `<option value="${p.ini}">${rotuloPeriodo(p.ini)}${p.completo ? '' : ' — em curso'}</option>`).join('');
     sel.value = sel.dataset.manual && [...sel.options].some(o => o.value === antes) ? antes : (e.quitado_ate ? ps[0] : ps[ps.length - 1]).ini;
@@ -897,7 +931,7 @@ const tempoDe = dias => dias < 31 ? `${dias} d` : dias < 365 ? `${Math.floor(dia
 // direito = 1 ano de casa; quem completou há mais tempo vem primeiro; empate pelo vencimento do 2º período.
 function analiseDados() {
   const ini = hoje(), lim = addMeses(ini, ana.meses);
-  const base = team().filter(e => !ana.setor || e.setor === ana.setor).map(e => {
+  const base = team().filter(e => !e.afastado_desde && (!ana.setor || e.setor === ana.setor)).map(e => {
     const prog = e.ferias.filter(f => PED_ATIVOS.includes(f.status) && f.inicio <= lim && fim(f) >= ini)
       .sort((a, b) => a.inicio.localeCompare(b.inicio));
     const direito = addMeses(e.admissao, 12);
