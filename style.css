@@ -262,3 +262,8 @@ td .per { white-space: nowrap; margin-bottom: 3px; }
 
 /* Afastamento pelo INSS */
 .s-afast { background: #e2e2e2; color: #444; }
+.ac select[hidden] { display: none !important; }
+
+/* Período aquisitivo em destaque para o RH (controle) */
+td small.sub.per-rh { color: #7a4a00; font-weight: 600; }
+select[name=periodo]:disabled { opacity: .85; cursor: not-allowed; }

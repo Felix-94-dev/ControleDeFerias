@@ -18,6 +18,10 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [14. Ano de referência escolhido por quem aprova](#14-ano-de-referência-escolhido-por-quem-aprova)
 - [15. Afastamento pelo INSS](#15-afastamento-pelo-inss)
 - [16. Etiqueta "Já pode sair de férias"](#16-etiqueta-já-pode-sair-de-férias)
+- [17. Prioridade a partir das últimas férias, DP só solicita e busca de colaborador](#17-prioridade-a-partir-das-últimas-férias-dp-só-solicita-e-busca-de-colaborador)
+- [18. Período aquisitivo automático: só o RH escolhe](#18-período-aquisitivo-automático-só-o-rh-escolhe)
+- [19. O DP não aprova solicitações](#19-o-dp-não-aprova-solicitações)
+- [20. Solicitação só para quem já tem direito](#20-solicitação-só-para-quem-já-tem-direito)
 
 ---
 
@@ -556,3 +560,69 @@ Regra atual (continua exigindo: sem afastamento, sem pedidos e saldo maior que z
 - **Sem período quitado:** vale a regra anterior (12 meses de casa, para a 1ª férias).
 
 Exemplo: admissão 13/01/2020 e último quitado 2025/2026 (`quitado_ate = 13/01/2025`). O período 2026/2027 só completa em 13/01/2027, então a etiqueta só aparece a partir dessa data.
+
+---
+
+## 17. Prioridade a partir das últimas férias, DP só solicita e busca de colaborador
+
+### Painel de Análise: prioridade pelo período aquisitivo
+- Antes a prioridade e a coluna "Completou 1 ano" partiam da **admissão** (admissão + 12 meses). Agora partem das **últimas férias lançadas**.
+- `inicioProxPeriodo(e)`: início do próximo período a quitar = `quitado_ate + 12 meses`; sem `quitado_ate`, o período do último pedido confirmado + 12 meses; sem nada, a admissão.
+- `direitoDesde(e) = inicioProxPeriodo(e) + 12 meses`: fim do período aquisitivo, quando o colaborador passa a ter direito às férias. É a data usada na ordenação do painel (quem tem direito há mais tempo fica no topo; desempate pelo limite do 2º período e depois pelo nome).
+- Colunas renomeadas: **Direito às férias desde** (tela) e, no Excel, **Direito às férias desde** e **Já tem direito?**. Quem ainda está no período em curso aparece como "Em dd/mm/aaaa · período em curso".
+- A etiqueta "Já pode sair de férias" (capítulo 16) usa a mesma função: `podeSair` exige `direitoDesde(e) <= hoje`.
+- Exemplo: admissão 13/01/2020 e último quitado 2025/2026 (`quitado_ate = 13/01/2025`): o próximo período (2026/2027) completa em 13/01/2027, que passa a ser a data de prioridade.
+
+### DP só solicita (migração 9: `migracao_dp_solicita.sql`, parte 10 do `schema_completo.sql`)
+- `CAN.lancar = ['RH','Master']` e `ferias_lancar` recusa o DP no banco. O formulário "Lançamento direto" não aparece para o DP.
+- O DP continua solicitando férias (`CAN.criar`) **para os funcionários vinculados a ele**, em qualquer dia do mês: a regra de data (dia 15/16) vale só para o Gerente.
+- A solicitação do DP gera o alerta de **nova solicitação** (sino) para RH, Master e demais DPs da unidade; o autor não recebe o próprio alerta. A decisão (aprovar, recusar, reduzir) é do RH ou do Master, pois o DP não decide pedidos dos vinculados a ele.
+- Testado no banco: DP em `ferias_lancar` retorna "Lançamento direto é feito pelo RH ou pelo Master…"; RH lança normalmente; pedido do DP gera o alerta para o RH.
+
+### Busca de colaborador nos formulários da aba Solicitações
+- Os campos "Colaborador" dos formulários de **solicitação** e de **lançamento direto** usam a mesma busca da aba Vínculos (`bindEmpBusca`): digite parte do nome, do código, da unidade ou do cargo (sem acento/maiúscula), setas ↑/↓, Enter para escolher, Esc para fechar.
+- Os `<select name="emp">` continuam existindo (ocultos) e guardam o id escolhido; por isso `renderPeriodos`/`bindPeriodos` seguem iguais. Digitar de novo limpa a escolha anterior e o envio sem escolher mostra um aviso.
+- As listas respeitam as regras anteriores: afastados não aparecem; o DP só vê os vinculados a ele; o Gerente, a própria equipe.
+
+---
+
+## 18. Período aquisitivo automático: só o RH escolhe
+
+Requer `migracao_periodo_rh.sql` (migração 10, parte 11 do `schema_completo.sql`) e o `app.js`/`index.html`/`style.css` novos. Substitui a regra do capítulo 14 ("RH, DP e Master escolhem ao aprovar"): o período aquisitivo é um **controle do RH**.
+
+### Regra
+- **Automático:** o período do pedido é sempre o **próximo período ainda não quitado** (`quitado_ate + 12 meses`; sem período quitado, o padrão histórico do trigger `ferias_trg_periodo`).
+- **Só o RH altera:** ao solicitar, ao aprovar (seletor "Ref." ao lado de **Aprovar**) e ao lançar direto. Para **DP, Master e Gerente** é só informativo:
+  - nos formulários de solicitação e de lançamento o campo "Período aquisitivo" aparece **apagado** (`disabled`, não é enviado); no formulário do Gerente ele continua oculto;
+  - na lista de pedidos aparece o texto "Ref. 2025/2026" (o Gerente só o vê depois da aprovação, como antes); não há seletor ao aprovar.
+- **O RH vê o período em destaque:** na lista de solicitações o texto vira **"Período aquisitivo 2025/2026"** e o alerta de nova solicitação do sino mostra "· período aquisitivo 2025/2026".
+
+### Banco (garantia no servidor)
+- `ferias_trg_periodo` (before insert em `ferias_pedidos`): se quem insere **não é RH** (e há usuário autenticado), qualquer `periodo_inicio` enviado é descartado e o automático é gravado. Vale também para o lançamento direto do Master (`ferias_lancar` ignora `p_periodo`).
+- `ferias_mudar_pedido(..., p_periodo)`: o período só é trocado quando `papel = 'RH'`; para os demais perfis o parâmetro é ignorado, sem erro.
+- Testado: Gerente forçando 2020/2021 gravou o automático (2025/2026); DP tentando trocar na aprovação não alterou; Master lançando com `p_periodo` gravou o automático; RH solicitou com 2026/2027 e, ao aprovar, trocou para 2024/2025 e ambos valeram.
+
+### Observação
+Como o período automático é o próximo a quitar, o RH deve informar o último período quitado de cada colaborador (aba Vínculos ou lançando a última férias): sem essa informação o sistema usa o padrão histórico (último período completo na data de início das férias).
+
+---
+
+## 19. O DP não aprova solicitações
+
+Requer `migracao_dp_nao_aprova.sql` (migração 11, parte 12 do `schema_completo.sql`) e o `app.js` novo. Substitui as regras anteriores em que o DP aprovava/recusava/reduzia pedidos de colaboradores que não eram vinculados a ele.
+
+- **DP:** solicita, vincula, consulta e confirma baixa (exceto dos colaboradores vinculados a ele). **Não** aprova, recusa nem reduz dias; na lista de solicitações aparece apenas "Decisão do RH ou Master".
+- **RH e Master:** aprovam, recusam e reduzem dias.
+- **Front-end:** `CAN.aprovar = ['RH','Master']`; os botões Aprovar/Recusar/Reduzir dias deixam de aparecer para o DP.
+- **Banco:** `ferias_mudar_pedido` recusa `ok`, `no` e `reduzir` do DP ("O DP não aprova, recusa nem reduz solicitações de férias…") e só aceita esses papéis RH/Master nas três ações. Baixa (`fim`) continua permitida ao DP, menos nos próprios vinculados.
+
+---
+
+## 20. Solicitação só para quem já tem direito
+
+Só front-end (`app.js`, `index.html`); sem migração.
+
+- A lista de colaboradores do formulário de **Solicitações** (`paraSolicitar`) passa a trazer apenas quem satisfaz `temDireito(e)`: não está afastado (INSS), tem `saldo > 0` e `direitoDesde(e) <= hoje()` (período aquisitivo já completo, a mesma base do "Já pode sair de férias" e do Painel de Análise).
+- Quem ainda está em período em curso, está sem saldo ou afastado não aparece na busca. Um aviso no formulário explica o critério, e o formulário fica sempre visível para quem pode solicitar (a busca mostra "Nenhum colaborador encontrado" se ninguém atende).
+- Não altera o **Lançamento direto** (RH e Master), que continua listando todos os colaboradores não afastados, pois serve para registrar férias já gozadas.
+- A regra é de tela (a validação de datas e de saldo continua no banco).

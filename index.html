@@ -100,20 +100,29 @@
     <section id="solic" class="panel glass" data-panel hidden>
       <form id="reqForm" class="form" hidden>
         <p class="hint" id="reqRegra" hidden></p>
-        <label>Colaborador <select name="emp" required></select></label>
+        <p class="hint">Só aparecem colaboradores que já completaram o período aquisitivo e têm saldo de dias para tirar.</p>
+        <label class="ac">Colaborador
+          <input name="empBusca" class="empBusca" type="search" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Digite nome, código ou unidade" required>
+          <select name="emp" hidden></select>
+          <ul class="ac-lista" role="listbox" hidden></ul>
+        </label>
         <label>Início das férias <input type="date" name="inicio" required></label>
         <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
-        <label class="grande">Período aquisitivo (ano de referência) <select name="periodo"></select></label>
+        <label class="grande">Período aquisitivo (automático; só o RH altera) <select name="periodo"></select></label>
         <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (vender 10 dias)</label>
         <button class="btn accent" type="submit"><i data-lucide="send"></i> Solicitar</button>
       </form>
 
       <form id="lancForm" class="form" hidden>
-        <p class="hint">Lançamento direto (RH, DP e Master): registra férias já gozadas ou combinadas fora do sistema. Entram como confirmadas, sem passar pela aprovação, e aceitam datas passadas.</p>
-        <label>Colaborador <select name="emp" required></select></label>
+        <p class="hint">Lançamento direto (RH e Master; o DP só solicita): registra férias já gozadas ou combinadas fora do sistema. Entram como confirmadas, sem passar pela aprovação, e aceitam datas passadas.</p>
+        <label class="ac">Colaborador
+          <input name="empBusca" class="empBusca" type="search" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" placeholder="Digite nome, código ou unidade" required>
+          <select name="emp" hidden></select>
+          <ul class="ac-lista" role="listbox" hidden></ul>
+        </label>
         <label>Início <input type="date" name="inicio" required></label>
         <label>Dias de gozo <input type="number" name="dias" min="1" max="30" value="30" required></label>
-        <label class="grande">Período aquisitivo (ano de referência) <select name="periodo"></select></label>
+        <label class="grande">Período aquisitivo (automático; só o RH altera) <select name="periodo"></select></label>
         <label class="check"><input type="checkbox" name="abono"> Abono pecuniário (10 dias vendidos)</label>
         <label class="check"><input type="checkbox" name="descontar"> Descontar do saldo atual</label>
         <button class="btn ghost" type="submit"><i data-lucide="history"></i> Lançar férias</button>
@@ -211,10 +220,10 @@
       <p class="hint" id="anaPeriodo"></p>
       <div id="anaKpis" class="kpis"></div>
       <div class="ana-graf"><strong>Colaboradores em férias por mês</strong><div id="anaGraf" class="ana-meses"></div></div>
-      <p class="hint">Prioridade: quem completou 1 ano de casa há mais tempo aparece primeiro (desempate pelo vencimento do 2º período). “Disponível após” é o saldo que sobra depois das férias já aprovadas e das pendentes.</p>
+      <p class="hint">Prioridade: quem tem direito às férias há mais tempo (fim do período aquisitivo, contado a partir das últimas férias lançadas) aparece primeiro; desempate pelo vencimento do 2º período. “Disponível após” é o saldo que sobra depois das férias já aprovadas e das pendentes.</p>
       <div class="scroll">
         <table>
-          <thead><tr><th>#</th><th>Colaborador</th><th>Completou 1 ano</th><th>Ano aquisitivo</th><th>Férias no período</th><th>Dias</th><th>Disponível após</th><th>Limite 2º período</th></tr></thead>
+          <thead><tr><th>#</th><th>Colaborador</th><th>Direito às férias desde</th><th>Ano aquisitivo</th><th>Férias no período</th><th>Dias</th><th>Disponível após</th><th>Limite 2º período</th></tr></thead>
           <tbody id="anaBody"></tbody>
         </table>
       </div>

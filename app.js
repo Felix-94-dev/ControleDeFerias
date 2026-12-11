@@ -25,8 +25,8 @@ const state = { user: null, tab: 'geral', kpi: null, db: [], users: [], uu: [], 
 
 // Permissões por ação (perfis autorizados). 'master' = logo, usuários e exclusões.
 // A regra real fica no banco (RLS e funções); aqui só decide o que a tela mostra.
-const CAN = { criar: ['Gerente', 'RH', 'DP', 'Master'], aprovar: ['RH', 'DP', 'Master'], baixa: ['DP', 'RH', 'Master'],
-  vincular: ['DP', 'RH', 'Master'], saldo: ['DP', 'RH', 'Master'], csv: ['DP', 'RH', 'Master'], lancar: ['DP', 'RH', 'Master'], master: ['Master'] };
+const CAN = { criar: ['Gerente', 'RH', 'DP', 'Master'], aprovar: ['RH', 'Master'], baixa: ['DP', 'RH', 'Master'],
+  vincular: ['DP', 'RH', 'Master'], saldo: ['DP', 'RH', 'Master'], csv: ['DP', 'RH', 'Master'], lancar: ['RH', 'Master'], master: ['Master'] };
 const can = a => CAN[a].includes(state.user.perfil);
 
 const $ = s => document.querySelector(s);
@@ -131,7 +131,7 @@ const pararAlertas = () => clearInterval(timerAlertas);
 const diasTxt = n => `${n} ${n === 1 ? 'dia' : 'dias'}`;
 function alertaHtml(a) {
   const d = a.dados || {}, linha = (r, v) => v ? `<div><span class="al-r">${r}</span> ${v}</div>` : '';
-  const periodo = d.inicio ? `${fmt(d.inicio)} a ${fmt(addDays(d.inicio, d.dias - 1))} (${diasTxt(d.dias)}${d.abono ? ' + abono' : ''})${d.periodo_inicio ? ' · ref. ' + rotuloPeriodo(d.periodo_inicio) : ''}` : '';
+  const periodo = d.inicio ? `${fmt(d.inicio)} a ${fmt(addDays(d.inicio, d.dias - 1))} (${diasTxt(d.dias)}${d.abono ? ' + abono' : ''})${d.periodo_inicio ? (state.user.perfil === 'RH' ? ' · período aquisitivo ' : ' · ref. ') + rotuloPeriodo(d.periodo_inicio) : ''}` : '';
   const quem = d.por ? `${esc(d.por)} (${esc(d.por_perfil)})` : '';
   const func = `${esc(d.funcionario)}${d.unidade ? ' · ' + esc(d.unidade) : ''}`;
   let titulo, corpo;
@@ -242,10 +242,17 @@ const urgTag = u => u
   ? `<span class="tag ${u.nivel}">${u.diasVisiveis < 0 ? `Vencido há ${-u.diasVisiveis} dias` : `Vence em ${u.diasVisiveis} dias`}</span>`
   : '';
 
-// Já pode sair: sem pedidos e com saldo. Com período quitado informado, só quando o PRÓXIMO período a quitar já foi completado
-// (quitado + 24 meses); sem período quitado, vale 12 meses de casa (1ª férias).
-const podeSair = e => !e.afastado_desde && !e.ferias.length && e.saldo > 0
-  && (e.quitado_ate ? addMeses(e.quitado_ate, 24) <= hoje() : diff(hoje(), e.admissao) >= 365);
+// Início do próximo período aquisitivo a quitar: logo depois do último período quitado/lançado; sem nenhum, a admissão.
+function inicioProxPeriodo(e) {
+  if (e.quitado_ate) return addMeses(e.quitado_ate, 12);
+  const ult = e.ferias.filter(f => f.status === 'confirmada' && f.periodo_inicio).map(f => f.periodo_inicio).sort().pop();
+  return ult ? addMeses(ult, 12) : e.admissao;
+}
+// Data em que o colaborador passa a ter direito às férias: fim do período aquisitivo a quitar (início + 12 meses).
+const direitoDesde = e => addMeses(inicioProxPeriodo(e), 12);
+
+// Já pode sair: sem pedidos, com saldo e com o período aquisitivo a quitar já completo.
+const podeSair = e => !e.afastado_desde && !e.ferias.length && e.saldo > 0 && direitoDesde(e) <= hoje();
 
 // Trava do Gerente: até o dia 15 pode pedir para o mês seguinte; do dia 16 em diante, só a partir do 2º mês seguinte.
 // Ex.: 15/11 → 01/12; 16/11 → 01/01 (o Date do JS já vira o ano sozinho).
@@ -285,7 +292,7 @@ function render() {
   renderBanner(); renderKpis(); renderFilters(); renderTable(); renderRequests(); renderVinculos(); renderUsers(); renderAnalise();
   $$('[data-panel]').forEach(s => s.hidden = s.id !== state.tab);
   $$('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
-  $('#reqForm').hidden = !can('criar') || !paraSolicitar().length; // DP sem funcionário vinculado não tem o que solicitar
+  $('#reqForm').hidden = !can('criar'); // a lista só traz quem já tem direito às férias (ver paraSolicitar)
   $('#lancForm').hidden = !can('lancar');
   aplicarRegraData(); renderPeriodos(); renderFoto(); renderSino();
   window.lucide && lucide.createIcons();
@@ -320,11 +327,61 @@ function renderFilters() {
   $('#kpiChip').hidden = !k;
   if (k) $('#kpiChip').innerHTML = `Filtro: ${k[1]} ✕`;
   const opt = e => `<option value="${e.id}">${esc(e.nome)} — saldo livre ${disponivel(e)} d</option>`;
-  $('#lancForm [name=emp]').innerHTML = team().filter(e => !e.afastado_desde && (state.user.perfil !== 'DP' || e.gerente_id !== state.user.id)).map(opt).join('');
-  $('#reqForm [name=emp]').innerHTML = paraSolicitar().map(opt).join('');
+  const lanc = team().filter(e => !e.afastado_desde), req = paraSolicitar();
+  [['#lancForm', lanc], ['#reqForm', req]].forEach(([id, lista]) => {
+    const f = $(id), sel = f.elements.emp, antes = sel.value;
+    sel.innerHTML = '<option value="">—</option>' + lista.map(opt).join('');
+    f._emps = lista;
+    sel.value = [...sel.options].some(o => o.value === antes) ? antes : '';
+    if (!sel.value && f.elements.empBusca) f.elements.empBusca.value = '';
+  });
+}
+
+// Busca inteligente de colaborador (mesma busca da aba Vínculos) nos formulários de solicitação e de lançamento.
+function bindEmpBusca() {
+  ['#reqForm', '#lancForm'].forEach(id => {
+    const f = $(id), inp = f.elements.empBusca, sel = f.elements.emp, lista = f.querySelector('.ac-lista');
+    let itens = [], ativo = -1;
+    const fechar = () => { lista.hidden = true; lista.innerHTML = ''; inp.setAttribute('aria-expanded', 'false'); itens = []; ativo = -1; };
+    const marcar = i => {
+      const lis = [...lista.querySelectorAll('li[data-i]')]; if (!lis.length) return;
+      ativo = (i + lis.length) % lis.length;
+      lis.forEach((li, n) => li.classList.toggle('on', n === ativo)); lis[ativo].scrollIntoView({ block: 'nearest' });
+    };
+    const abrir = () => {
+      const termos = norm(inp.value).split(/\s+/).filter(Boolean);
+      if (!termos.length) return fechar();
+      itens = (f._emps || []).filter(e => { const t = norm(`${e.nome} ${e.codigo} ${e.setor} ${e.cargo}`); return termos.every(x => t.includes(x)); })
+        .sort((a, b) => a.nome.localeCompare(b.nome)).slice(0, 30);
+      lista.innerHTML = itens.map((e, i) => `<li role="option" data-i="${i}"><b>${esc(e.nome)}</b>
+        <small>cód. ${esc(e.codigo)} · ${esc(e.setor)} · saldo livre ${disponivel(e)} d</small></li>`).join('')
+        || '<li class="vazio" aria-disabled="true">Nenhum colaborador encontrado</li>';
+      lista.hidden = false; inp.setAttribute('aria-expanded', 'true'); marcar(0);
+    };
+    const escolher = i => {
+      const e = itens[i]; if (!e) return;
+      sel.value = e.id; inp.value = `${e.nome} — cód. ${e.codigo} · ${e.setor}`;
+      sel.dispatchEvent(new Event('change')); fechar();
+    };
+    inp.oninput = () => { if (sel.value) { sel.value = ''; sel.dispatchEvent(new Event('change')); } abrir(); }; // digitou de novo: a escolha anterior deixa de valer
+    inp.onfocus = () => { if (inp.value.trim() && !sel.value) abrir(); };
+    inp.onblur = fechar;
+    inp.onkeydown = ev => {
+      const aberta = !lista.hidden;
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); aberta ? marcar(ativo + 1) : abrir(); }
+      else if (ev.key === 'ArrowUp' && aberta) { ev.preventDefault(); marcar(ativo - 1); }
+      else if (ev.key === 'Enter' && aberta && itens.length) { ev.preventDefault(); escolher(ativo); }
+      else if (ev.key === 'Escape' && aberta) { ev.preventDefault(); fechar(); }
+    };
+    lista.onmousedown = ev => { ev.preventDefault(); const li = ev.target.closest('li[data-i]'); if (li) escolher(+li.dataset.i); };
+    lista.onmouseover = ev => { const li = ev.target.closest('li[data-i]'); if (li) marcar(+li.dataset.i); };
+    f.addEventListener('reset', () => { fechar(); setTimeout(() => { sel.value = ''; }); });
+  });
 }
 // Quem pode ter férias solicitadas por este usuário: o DP só pede para os funcionários vinculados a ele.
-const paraSolicitar = () => team().filter(e => !e.afastado_desde && (state.user.perfil !== 'DP' || e.gerente_id === state.user.id));
+// Só pode solicitar para quem já tem direito às férias (período aquisitivo completo) e ainda tem saldo de dias.
+const temDireito = e => !e.afastado_desde && e.saldo > 0 && direitoDesde(e) <= hoje();
+const paraSolicitar = () => team().filter(e => temDireito(e) && (state.user.perfil !== 'DP' || e.gerente_id === state.user.id));
 
 // Lista filtrada por busca, setor, status e KPI ativo.
 function filtered() {
@@ -390,18 +447,18 @@ function renderRequests() {
   $('#reqBody').innerHTML = reqs.map(({ e, f }) => {
     const [label, cls] = REQ_LABEL[f.status];
     const b = (a, txt, c) => btn(`data-act="${a}" data-p="${f.id}"`, txt, c);
-    // O DP não decide as solicitações dos funcionários vinculados a ele (o banco também recusa): ficam com RH/Master.
-    const propria = p === 'DP' && e.gerente_id === state.user.id, decide = can('aprovar') && !propria;
+    // O DP não aprova, recusa nem reduz solicitações (o banco também recusa): é decisão do RH ou Master.
+    const propria = p === 'DP' && e.gerente_id === state.user.id, decide = can('aprovar');
     const acoes = [
-      f.status === 'pendente' && decide ? (state.refOk ? seletorReferencia(e, f) + ' ' : '') + b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
+      f.status === 'pendente' && decide ? (state.refOk && state.user.perfil === 'RH' ? seletorReferencia(e, f) + ' ' : '') + b('ok', 'Aprovar', 'accent') + ' ' + b('no', 'Recusar', 'red') : '',
       f.status === 'aprovada' && can('baixa') && !propria ? b('fim', 'Confirmar baixa', 'accent') : '',
-      // RH, DP e Master podem reduzir os dias (faltas não justificadas), com justificativa obrigatória
+      // RH e Master podem reduzir os dias (faltas não justificadas), com justificativa obrigatória
       decide && f.status !== 'recusada' && f.dias > 1 ? b('red', 'Reduzir dias', 'ghost') : '',
-      propria && ['pendente', 'aprovada'].includes(f.status) ? '<small class="sub">Decisão do RH ou Master</small>' : '',
+      p === 'DP' && ['pendente', 'aprovada'].includes(f.status) ? '<small class="sub">Decisão do RH ou Master</small>' : '',
       can('master') ? b('del', 'Excluir', 'red') : ''].join(' ');
     const reduzido = f.dias_original && f.dias_original !== f.dias
       ? `<small class="reduzido">Reduzido de ${f.dias_original} para ${f.dias} dias — ${esc(f.reducao_justificativa || '')}</small>` : '';
-    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}${refVisivel(f) ? `<small class="sub">Ref. ${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
+    return `<tr data-pedido="${f.id}"><td>${esc(e.nome)}${refVisivel(f) ? `<small class="sub${state.user.perfil === 'RH' ? ' per-rh' : ''}">${state.user.perfil === 'RH' ? 'Período aquisitivo ' : 'Ref. '}${rotuloPeriodo(f.periodo_inicio)}</small>` : ''}</td><td>${fmt(f.inicio)}</td><td>${fmt(fim(f))}</td>
       <td>${f.dias}${f.abono ? ' + 10 (abono)' : ''}${reduzido}</td><td><span class="tag s-${cls}">${label}</span></td>
       <td>${esc(f.justificativa || '—')}</td><td>${acoes}</td></tr>`;
   }).join('') || `<tr><td class="empty" colspan="7">Nenhuma solicitação.</td></tr>`;
@@ -497,7 +554,7 @@ function validarReducao() {
   return diasOk && justOk;
 }
 
-// Pedido: aprovar/recusar/reduzir (RH, DP, Master), confirmar baixa (DP), excluir (Master). A regra roda no banco.
+// Pedido: aprovar/recusar/reduzir (RH, Master), confirmar baixa (DP), excluir (Master). A regra roda no banco.
 async function acao(a, p) {
   if (a === 'red') return abrirReducao(+p);
   let j = null;
@@ -760,6 +817,7 @@ function bind() {
   $('#reqForm').onsubmit = async ev => {
     ev.preventDefault();
     const fd = new FormData(ev.target), e = state.db.find(x => x.id == fd.get('emp'));
+    if (!e) return alert('Escolha o colaborador na lista (digite o nome e clique no resultado).');
     const f = { vinculo_id: e.id, inicio: fd.get('inicio'), dias: +fd.get('dias'), abono: fd.has('abono') };
     if (regraGerente()) {
       const min = inicioMinimoGerente();
@@ -773,17 +831,18 @@ function bind() {
     if (await run(sb.from('ferias_pedidos').insert(f))) ev.target.reset();
   };
 
-  // Lançamento direto de férias já realizadas (DP/Master): sem aprovação, aceita datas passadas
+  // Lançamento direto de férias já realizadas (RH/Master; o DP só solicita): sem aprovação, aceita datas passadas
   $('#lancForm').onsubmit = async ev => {
     ev.preventDefault();
     const fd = new FormData(ev.target);
+    if (!fd.get('emp')) return alert('Escolha o colaborador na lista (digite o nome e clique no resultado).');
     if (await run(sb.rpc('ferias_lancar', { p_vinculo: +fd.get('emp'), p_inicio: fd.get('inicio'), p_dias: +fd.get('dias'),
         p_abono: fd.has('abono'), p_descontar: fd.has('descontar'),
         ...(state.refOk && fd.get('periodo') ? { p_periodo: fd.get('periodo') } : {}) }))) ev.target.reset();
   };
 
   // Vínculo funcionário ↔ gerente (DP e Master); o funcionário vem do banco de RH
-  bindAutocomplete();
+  bindAutocomplete(); bindEmpBusca();
   $('#empForm').onreset = () => { ['unidade', 'codigo'].forEach(n => $('#empForm').elements[n].value = ''); $('#vinNome').value = ''; acFechar(); renderGerentes(); };
   $('#empForm').onsubmit = async ev => {
     ev.preventDefault();
@@ -888,7 +947,8 @@ function renderPeriodos() {
   $('#empForm').elements.quitado_ate.closest('label').hidden = $('#quitHint').hidden = !state.quitOk; // campo só com a migração 5
   ['#reqForm', '#lancForm'].forEach(id => {
     const f = $(id), sel = f.elements.periodo;
-    sel.closest('label').hidden = !state.refOk || (id === '#reqForm' && state.user.perfil === 'Gerente'); // Gerente não informa o período: quem aprova escolhe
+    sel.closest('label').hidden = !state.refOk || (id === '#reqForm' && state.user.perfil === 'Gerente'); // Gerente não vê o campo
+    sel.disabled = state.user.perfil !== 'RH'; // período automático (próximo não quitado); só o RH escolhe — para os outros perfis é só visual
     const e = state.db.find(x => x.id == f.elements.emp.value);
     if (!state.refOk || !e) { sel.innerHTML = ''; return; }
     const ate = f.elements.inicio.value || hoje();
@@ -930,13 +990,13 @@ const tempoDe = dias => dias < 31 ? `${dias} d` : dias < 365 ? `${Math.floor(dia
   : `${Math.floor(dias / 365)} ${Math.floor(dias / 365) === 1 ? 'ano' : 'anos'}`;
 
 // Linhas do painel: [{ e, prog, dias, direito, completou, sobra }] já ordenadas por prioridade.
-// direito = 1 ano de casa; quem completou há mais tempo vem primeiro; empate pelo vencimento do 2º período.
+// direito = fim do período aquisitivo a quitar (a partir das últimas férias lançadas); quem completou há mais tempo vem primeiro; empate pelo vencimento do 2º período.
 function analiseDados() {
   const ini = hoje(), lim = addMeses(ini, ana.meses);
   const base = team().filter(e => !e.afastado_desde && (!ana.setor || e.setor === ana.setor)).map(e => {
     const prog = e.ferias.filter(f => PED_ATIVOS.includes(f.status) && f.inicio <= lim && fim(f) >= ini)
       .sort((a, b) => a.inicio.localeCompare(b.inicio));
-    const direito = addMeses(e.admissao, 12);
+    const direito = direitoDesde(e);
     return { e, prog, dias: prog.reduce((t, f) => t + f.dias, 0), direito, completou: direito <= ini, sobra: disponivel(e) };
   }).sort((a, b) => a.direito.localeCompare(b.direito) || a.e.limite2.localeCompare(b.e.limite2) || a.e.nome.localeCompare(b.e.nome));
   const linhas = base.filter(x => ana.modo === 'todos' || (ana.modo === 'com' ? x.prog.length : !x.prog.length && x.sobra > 0));
@@ -977,7 +1037,7 @@ function renderAnalise() {
       : !x.prog.length && x.sobra > 0 ? '<span class="tag pend">Sem programação</span>' : '';
     return `<tr><td>${i + 1}</td><td>${esc(e.nome)}<small class="sub">${esc(e.setor)} · ${esc(e.cargo || '')}</small></td>
       <td>${x.completou ? `${fmt(x.direito)}<small class="sub">há ${tempoDe(diff(d.ini, x.direito))}</small>`
-        : `<span class="mudo">Em ${fmt(x.direito)}</span><small class="sub">ainda não completou</small>`}</td>
+        : `<span class="mudo">Em ${fmt(x.direito)}</span><small class="sub">período em curso</small>`}</td>
       <td>${anoAquisitivoHtml(e)}</td><td>${periodosHtml(x)}</td>
       <td><b>${x.dias}</b> d<span class="barra" title="${x.dias} dias programados · ${x.sobra} disponíveis">
         <i class="prog" style="width:${x.dias / esc2 * 100}%"></i><i class="sobra" style="width:${x.sobra / esc2 * 100}%"></i></span></td>
@@ -1058,7 +1118,7 @@ function exportarAnalise() {
   // Gerente: a coluna "Ano aquisitivo" (índice 9) não existe na planilha dele
   const semAno = ls => state.user.perfil !== 'Gerente' ? ls : ls.map(l => { if (l.c) return { ...l, c: l.c.filter((_, i) => i !== 9) }; return l.filter((_, i) => i !== 9); });
   const d = analiseDados(), r = d.resumo, modos = { com: 'Com férias no período', sem: 'Sem férias no período (com saldo)', todos: 'Todos' };
-  const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Completou 1 ano em', 'Já completou 1 ano?', 'Ano aquisitivo',
+  const cab = { estilo: 1, c: ['Prioridade', 'Código', 'Colaborador', 'Cargo', 'Unidade', 'Responsável', 'Admissão', 'Direito às férias desde', 'Já tem direito?', 'Ano aquisitivo',
     'Limite 2º período', 'Saldo atual (dias)', 'Dias programados no período', 'Períodos programados', 'Situação dos pedidos', 'Disponível após as férias (dias)', 'Observação'] };
   const dados = d.linhas.map((x, i) => [i + 1, x.e.codigo, x.e.nome, x.e.cargo || '', x.e.setor, mgr(x.e.gerente_id), { d: x.e.admissao }, { d: x.direito },
     x.completou ? 'Sim' : 'Não', anoAquisitivoDe(x.e).rot, { d: limiteAna(x.e) }, x.e.saldo, x.dias,
