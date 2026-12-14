@@ -381,7 +381,7 @@ function bindEmpBusca() {
 // Quem pode ter férias solicitadas por este usuário: o DP só pede para os funcionários vinculados a ele.
 // Só pode solicitar para quem já tem direito às férias (período aquisitivo completo) e ainda tem saldo de dias.
 const temDireito = e => !e.afastado_desde && e.saldo > 0 && direitoDesde(e) <= hoje();
-const paraSolicitar = () => team().filter(e => temDireito(e) && (state.user.perfil !== 'DP' || e.gerente_id === state.user.id));
+const paraSolicitar = () => team().filter(temDireito); // DP: qualquer colaborador das unidades dele
 
 // Lista filtrada por busca, setor, status e KPI ativo.
 function filtered() {

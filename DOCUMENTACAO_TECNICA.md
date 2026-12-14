@@ -22,6 +22,7 @@ Aplicação web para solicitação, aprovação e controle de férias, integrada
 - [18. Período aquisitivo automático: só o RH escolhe](#18-período-aquisitivo-automático-só-o-rh-escolhe)
 - [19. O DP não aprova solicitações](#19-o-dp-não-aprova-solicitações)
 - [20. Solicitação só para quem já tem direito](#20-solicitação-só-para-quem-já-tem-direito)
+- [21. DP solicita para qualquer colaborador das unidades dele](#21-dp-solicita-para-qualquer-colaborador-das-unidades-dele)
 
 ---
 
@@ -626,3 +627,14 @@ Só front-end (`app.js`, `index.html`); sem migração.
 - Quem ainda está em período em curso, está sem saldo ou afastado não aparece na busca. Um aviso no formulário explica o critério, e o formulário fica sempre visível para quem pode solicitar (a busca mostra "Nenhum colaborador encontrado" se ninguém atende).
 - Não altera o **Lançamento direto** (RH e Master), que continua listando todos os colaboradores não afastados, pois serve para registrar férias já gozadas.
 - A regra é de tela (a validação de datas e de saldo continua no banco).
+
+---
+
+## 21. DP solicita para qualquer colaborador das unidades dele
+
+Requer `migracao_dp_solicita_unidade.sql` (migração 12, parte 13 do `schema_completo.sql`) e o `app.js` novo. Substitui as menções anteriores de que o DP só solicitava para os vinculados a ele.
+
+- **DP:** solicita férias para qualquer colaborador das unidades que ele atende (desde que tenha direito, capítulo 20). A lista do formulário não filtra mais por `gerente_id`.
+- **Gerente:** só os vinculados a ele. **RH e Master:** qualquer colaborador.
+- **Banco:** a policy `ped_inserir` passa a aceitar o DP quando `ferias_unidade_permitida(unidade)` do vínculo, sem exigir `gerente_id = auth.uid()`.
+- **Inalterado:** o DP continua sem aprovar/recusar/reduzir (capítulo 19), sem lançamento direto (capítulo 17) e sem dar baixa nos vinculados a ele mesmo.
